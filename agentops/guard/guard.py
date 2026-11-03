@@ -44,6 +44,14 @@ HERMES = "host/hermes_config.host.yaml"
 
 
 def load_policy(path=POLICY_PATH):
+    if not os.path.exists(path):
+        fallback = path.replace("paths.yaml", "paths.example.yaml")
+        if not os.path.exists(fallback):
+            raise FileNotFoundError(
+                f"守卫策略缺失：{path}（复制 paths.example.yaml 起步）")
+        print(f"GUARD_POLICY_FALLBACK: 使用模板 {fallback}"
+              "（评审用夹具，投产前请落 paths.yaml）", file=sys.stderr)
+        path = fallback
     policy = paths.load_yaml(path)
     tiers = policy.get("tiers") or {}
     for name in TIER_ORDER:
