@@ -1,11 +1,66 @@
-__pycache__/
-*.pyc
-.env
-*.env
-!*.example
-backlog.yaml
-agentops/registry.yaml
-agentops/guard/paths.yaml
-runs/
-*.log
+# ============================================================
+# 中枢仓库自己的 .gitignore
+# ------------------------------------------------------------
+# 原则：*运行现场* 与 *含本机路径的接线* 一律不入库。
+#   - state/ 与 .demo/ 是闭环跑出来的产物与演练现场，换台机器就该重新生成；
+#   - projects.yaml 里必然写着本机绝对路径（repo/telemetry），它是本地配置，
+#     真源模板是 templates/projects.example.yaml（docs/07 第 1 步就是这么教的）；
+#   - scripts/check_privacy.py 把 /home/... 与账号名判为私有信息，因此任何
+#     "带本机路径的生成物"一旦入库，发布前扫描必然变红——忽略它才是自洽的。
+# 要提交一份可发布的快照请用 scripts/sanitize_and_pack.sh（NOTICE 里点名那条）。
+# ============================================================
+
+# —— 中枢运行现场（闭环产物，绝不入库）——
+/state/
+/.demo/
+/.snapshot/
 *.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# —— 本地接线：含本机绝对路径，真源见 templates/ ——
+/projects.yaml
+/policies/robot-belt.yaml
+/projects/robot-belt/
+# 注意：`projects/<id>/backlog.yaml`（卡库）与 `policies/<id>.yaml` 是**该入库的真源**
+# （docs/01 L3/L4）——上面三行只排除演练现场生成的那一份。若你的卡库里必然写着
+# 内部模块名，请按自己的目录名追加忽略项，别把这条规则当成"卡不版本化"。
+
+# —— Python ——
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+
+# —— 凭据与环境（本仓不许出现任何凭据形态的字符串，见 scripts/check_secrets.py）——
+.env
+.env.*
+*.pem
+*.key
+*token*
+auth.json
+secrets/
+
+# —— 备份与临时件 ——
+*.bak
+*.bak.*
+*.tmp
+.tmp_*
+*.orig
+*.rej
+*.log
+diff.patch
+gate-results.md
+
+# —— 编辑器 / 系统 ——
+.idea/
+.vscode/
+*.swp
+.DS_Store

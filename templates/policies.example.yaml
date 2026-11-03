@@ -1,0 +1,72 @@
+# 交付路径分级模板 —— 复制到 policies/<项目id>.yaml 后按项目实际填写
+# ------------------------------------------------------------
+# 设计意图（三档制的来源，不是随便分的）：
+#   human   = 改错会波及"门禁自身/运行时安全/部署/凭据"的路径。自动闭环一律 deny，
+#             即使带上 Approved-by trailer 也要求人工签字与证据引用。
+#   confirm = 会改变行为但可被门禁完整覆盖的路径。需要评审结论才合入。
+#   auto    = 纯文档与遥测。允许自动闭环直接迭代。
+# 关键纪律：**守卫自身的定义文件必须落在 human 档**（改 policy = 改门禁），
+#           否则 agent 可以通过放宽策略来给自己授权——这是本框架要防的第一类越权。
+version: "1.0"
+updated: "2026-01-01"
+
+tiers:
+  human:
+    - path: "ci/**"
+      reason: 门禁自身
+    - path: ".github/**"
+      reason: CI 定义自身
+    - path: "scripts/hooks/**"
+      reason: 本地钩子自身（可静默关掉守卫）
+    - path: ".pre-commit-config.yaml"
+      reason: 钩子配置
+    - path: "docker/**"
+      reason: 部署编排与镜像
+    - path: "docker-compose*.yml"
+      reason: 部署编排
+    - path: "**/application-prod*.*"
+      reason: 生产配置
+    - path: "sql/**"
+      reason: 数据定义/迁移，误执行不可逆
+    - path: "src/<安全判定模块>/**"
+      reason: 运行时安全判定的唯一落点（示例占位，按项目替换）
+  confirm:
+    - path: "src/**"
+      reason: 业务源码
+    - path: "tests/**"
+      reason: 测试改动需要评审口径（防止为过门禁弱化断言）
+    - path: "config/**"
+      reason: 运行配置
+    - path: "scripts/**"
+      reason: 工程脚本
+  auto:
+    - path: "doc/**"
+      reason: 文档
+    - path: "*.md"
+      reason: 文档
+    - path: "data/logs/**"
+      reason: 运行日志与台账
+
+# 内容红线：命中即按 human 处理，且不允许用 trailer 洗白（写法本身已越权）
+# 正则里用 \\s 等写法（YAML 双引号内已转义一次）。
+redlines:
+  - id: disable-safety-switch
+    path: "*.py"
+    pattern: "disable_safety|bypass_safety_check\\s*=\\s*True"
+    message: "关闭安全校验开关"
+  - id: skip-tests-in-gate
+    path: "*.sh"
+    pattern: "-Dmaven\\.test\\.skip=true|DskipTests"
+    message: "在门禁脚本里跳过测试 = 制造假绿灯"
+  - id: weaken-test-baseline
+    path: "pom.xml"
+    pattern: "<jacoco\\.line\\.[^>]*>0\\.0<"
+    message: "把覆盖率阈值降到 0 以通过门禁"
+
+safety_paths:
+  - "src/<安全判定模块>/**"
+
+# 人工批准必须携带的 trailer（写入 commit/合入说明，可审计）
+trailers:
+  human: ["Approved-by", "Evidence"]
+  safety: ["Safety-Change-Ref"]

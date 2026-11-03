@@ -1,0 +1,16 @@
+# agentops-loop 定时器（systemd user timer 模板；@HUB@ 由 bin/install-timers 替换）
+[Unit]
+Description=每天 03:30 触发一轮 agentops_hub 自迭代
+Requires=agentops-loop.service
+
+[Timer]
+Unit=agentops-loop.service
+OnCalendar=*-*-* 03:30:00
+# 机器到点没开着的话，开机后补跑一次（Persistent 对 user 级 session 生效）
+Persistent=true
+# 多个 hub 同时装在同一台机器上时错峰，避免抢 GPU / 抢同一批门禁
+RandomizedDelaySec=600
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

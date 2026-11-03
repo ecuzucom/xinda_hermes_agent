@@ -1,0 +1,25 @@
+# Agent 运行时自升级登记（npm 全局包）
+# 冒烟命令 {bin_dir} 会被替换为 staging 隔离前缀的 .bin 目录。
+# 模型权重 / 容器镜像 / Dockerfile 不在此通道（human 级，自动闭环不碰）。
+version: "1.0"
+updated: "2026-10-30"
+
+tools:
+  - name: hermes
+    package: hermes-agent
+    bin: hermes
+    smoke:
+      - "{bin_dir}/hermes --version"
+    smoke_global:
+      - "hermes --version"
+    health: []
+
+  - name: openclaw
+    package: openclaw
+    bin: openclaw
+    smoke:
+      - "{bin_dir}/openclaw --version"
+    smoke_global:
+      - "openclaw --version"
+    health:
+      - "pgrep -f openclaw-gateway"

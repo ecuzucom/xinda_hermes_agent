@@ -1,0 +1,99 @@
+# ------------------------------------------------------------
+# 首批三张卡（新项目接入用）—— cp 成 projects/<项目id>/backlog.yaml
+# 14 个必填字段见 docs/02-card-schema.md；schema: schemas/backlog.json
+# 校验：python3 -m agentops_hub.plan --file examples/new-project/backlog.yaml --check
+# 口径：第一天只该拿到"门禁跑通 + 债务清单 + 一份人工动作方案"，不该拿到生产代码变更。
+# ------------------------------------------------------------
+version: "1.0"
+updated: "2026-01-01"
+project: acme-belt
+
+tasks:
+  # ── 卡 1：接线验证（auto / local）。带 script，所以 --dry-run 能选中它 ──
+  - id: T-NEW-GATE-001
+    objective: 让第一条门禁命令在隔离 worktree 里跑通并产出可复算的 gate-results.md
+    status: backlog
+    risk_level: auto
+    owner: 宪兵队
+    approval: auto
+    priority: 0
+    depends_on: []
+    lane: local
+    skill: adoption-bootstrap
+    inputs:
+      - projects.yaml 中本项目的 gates 列表（只读）
+      - src/ 与 tests/ 目录结构（只读）
+    constraints:
+      - 只允许新增 doc/gate_baseline.md 一个文件，禁止改任何生产代码与测试
+      - 禁止修改门禁命令本身（ci/** 属 human 档）
+      - gate-results.md 必须原样保留失败输出，三态 PASS/FAIL/NOT_RUN，禁止"自称通过"
+    acceptance:
+      - doc/gate_baseline.md 存在，逐条记录门禁命令、退出码、耗时
+      - python3 -m compileall -q src scripts 退出码为 0
+    evidence:
+      - doc/gate_baseline.md
+    allowed_paths:
+      - doc/**
+    script:
+      - op: write
+        path: doc/gate_baseline.md
+        content: |
+          # 门禁基线（dry-run 占位；真执行时由 agent 填实测输出）
+          | 命令 | 退出码 | 耗时 |
+          |---|---|---|
+
+  # ── 卡 2：边界显形（confirm / local）。ArchUnit-First 的 RED 那张卡 ──
+  - id: T-NEW-ARCH-001
+    objective: 新增一条现在必然失败的分层契约用例，把存量违规登记进白名单并输出债务清单
+    status: backlog
+    note: 首版产出是"违规条数 + 文件:行号"，不是绿灯；数字即 KPI 起点（只降不升）。
+    risk_level: confirm
+    owner: 工兵营
+    approval: reviewer
+    priority: 1
+    depends_on: [T-NEW-GATE-001]
+    lane: local
+    skill: archunit-first
+    origin: docs/05-ddd-tdd-method.md#2-白名单只减不增
+    inputs:
+      - doc/gate_baseline.md 的门禁口径
+      - src/**（AST/字节码级只读扫描）
+    constraints:
+      - 只新增测试文件，禁止改生产代码
+      - 禁止为通过而放宽规则或删断言（守卫会判 human 并拒收）
+      - 首版白名单只减不增，新增违规即门禁失败
+      - 必须自证有效性：注入一条跨层依赖时该用例须变红
+    acceptance:
+      - tests/static/test_layering.py 已并入并全绿（绿的条件是白名单覆盖了全部存量违规）
+      - 违规清单以 文件:行号 形式输出，条数记录为后续单调递减的起点
+      - 注入一条 belt.safety → belt.hardware 之外的跨层依赖时用例变红（自证）
+    evidence:
+      - tests/static/test_layering.py
+      - doc/debt_registry.md
+    allowed_paths:
+      - tests/static/**
+      - doc/debt_registry.md
+
+  # ── 卡 3：human 级（机器只准备材料，动作归人）──
+  - id: T-NEW-SEC-001
+    objective: 明文凭据治理方案与轮换 checklist（只列路径与行号，绝不复述值）
+    status: backlog
+    risk_level: human
+    owner: 史官
+    approval: human required —— 轮换/落盘动作一律由人执行
+    priority: 0
+    depends_on: []
+    lane: local
+    inputs:
+      - config/**、.env*（只读扫描，用 scripts/check_secrets.py 出清单）
+    constraints:
+      - 不得读取、打印、复述任何密钥值；只允许写"某文件某行存在凭据形态字符串"
+      - 不执行任何轮换/删除动作（属人工，见 docs/03 R11）
+      - 新增凭据文件必须 chmod 600
+    acceptance:
+      - 报告含每处命中的 路径:行号 + 类型 + 建议注入方式（环境变量名，不含值）
+      - 每条命令标注是否需要人工确认
+    evidence:
+      - doc/secret_governance_plan.md
+    allowed_paths:
+      - doc/**

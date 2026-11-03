@@ -1,0 +1,93 @@
+# 任务卡库示例 —— 复制到 projects/<项目id>/backlog.yaml
+# ------------------------------------------------------------
+# 卡是本框架的唯一执行单元。为什么要卡而不是聊天记录：
+#   * depends_on 让"前置未做就开工"变成可机器拒绝（plan.py 项目内解析，跨项目引用会抛错）；
+#   * allowed_paths 让越权改动被 guard 直接拒收（超范围即不合并）；
+#   * acceptance 是门禁判 PASS 的口径，禁止 agent 自称通过；
+#   * evidence 必须可复算，三态 PASS/FAIL/NOT_RUN，不许留空。
+# 约定：卡 priority 必须严格大于其每个 depends_on 项的 priority（依赖更紧急、数值更小）。
+# 校验：PYTHONPATH=. python3 -m agentops_hub.plan --file <本文件> --check
+version: "1.0"
+updated: "2026-01-01"
+project: demo-python
+
+tasks:
+  # ── 例 1：auto 级文档卡，带 script 供 --dry-run 假执行器使用 ──
+  - id: T-DEMO-DOC-001
+    objective: 补齐 doc/ARCHITECTURE.md 的模块清单与依赖方向说明
+    status: backlog
+    risk_level: auto
+    owner: agentops-loop
+    approval: auto
+    priority: 0
+    depends_on: []
+    lane: local
+    inputs:
+      - src/ 目录结构（只读）
+    constraints:
+      - 只新增/修改 doc/**，禁止改生产代码
+      - 文档里的数字宣称必须附可复算命令，禁止凭记忆写
+    acceptance:
+      - doc/ARCHITECTURE.md 存在且覆盖全部顶层模块
+      - 每个宣称数字有对应的复算命令
+    evidence:
+      - doc/ARCHITECTURE.md
+    allowed_paths:
+      - doc/**
+    script:
+      - op: write
+        path: doc/ARCHITECTURE.md
+        content: |
+          # 架构说明（dry-run 占位；真执行时由 agent 填充）
+
+  # ── 例 2：DDD 边界卡（ArchUnit-First：先写必然失败的用例，把它当债务登记表用） ──
+  - id: T-DEMO-DDD-001
+    objective: 用静态契约用例固化分层边界，首版以白名单冻结存量违规并输出债务清单
+    status: backlog
+    note: 先让用例红 → 红名单就是待迁移点（文件+行号）→ 逐张最小卡迁移转绿 → 规则永久驻留为门禁。
+    risk_level: confirm
+    owner: agentops-loop
+    approval: human_first
+    priority: 1
+    depends_on: [T-DEMO-DOC-001]
+    lane: local
+    inputs:
+      - doc/ARCHITECTURE.md 的模块清单
+      - src/**（AST/字节码级只读扫描）
+    constraints:
+      - 只新增测试文件，禁止改生产代码
+      - 禁止为通过而放宽规则或删断言
+      - 首版白名单只减不增，新增违规即门禁失败
+      - 必须自证有效性：注入一条跨层依赖时用例须红
+    acceptance:
+      - 门禁全绿且新用例已并入
+      - 违规清单以文件+行号输出，条数作为后续单调递减的追踪起点
+    evidence:
+      - tests/static/test_layering.py
+      - gate-results.md
+    allowed_paths:
+      - tests/static/**
+
+  # ── 例 3：human 级卡（涉及凭据/部署/数据），agent 只准备材料 ──
+  - id: T-DEMO-SEC-001
+    objective: 明文口令治理方案（只列路径与行号，绝不复述值）与轮换 checklist
+    status: backlog
+    risk_level: human
+    owner: hermes
+    approval: human required
+    priority: 0
+    depends_on: []
+    lane: local
+    inputs:
+      - 配置目录（只读扫描）
+    constraints:
+      - 不得读取、打印、复述任何密钥值
+      - 不执行任何轮换动作（轮换属人工）
+      - 方案落盘前先做凭据文件权限检查（600）
+    acceptance:
+      - 报告含每处明文口令的路径+行号+建议注入方式
+      - 每条命令标注是否需要人工确认
+    evidence:
+      - doc/secret_governance_plan.md
+    allowed_paths:
+      - doc/**

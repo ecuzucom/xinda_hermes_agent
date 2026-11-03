@@ -20,6 +20,8 @@ agentops/            # 核心闭环（Python，无第三方依赖）
   guard/             #   allowed_paths 越界拦截
   checks/            #   配置漂移检测（hermes/openclaw MCP 面真值对账）
   inventory.py       #   本机 agent 清单机判（输出前自动 _assert_no_secrets）
+hermes_board/        # agent CLI 会话与任务执行看板（只读观察子系统，纯标准库）
+agentops_hub/        # workspace 级自迭代中枢 v2（卡片库/门禁/闭环运行器）
 scripts/             # hermes 自迭代伴生工具（安装/评审/配置校验/evolve）
 hermes_dispatch/     # profile ACL 模板（engineer/reviewer/readonly 三档）
 docs/                # 科学管理方案 v2（DDD+TDD 军团总案）
@@ -32,7 +34,11 @@ python3 scripts/secret_scan.py .          # 推送前脱敏门禁（命中即非
 cp agentops/loop/backlog.example.yaml agentops/loop/backlog.yaml
 python3 -m agentops.loop.plan --check     # 任务卡格式校验
 python3 -m agentops.inventory             # INVENTORY_OK agents=N drift=0
-```
+
+# 会话执行看板（只读：解析各 agent CLI 历史会话 → 任务/失败/经验统计）
+PYTHONPATH=. python3 -m hermes_board sources            # 六套 CLI 数据源盘点
+PYTHONPATH=. python3 -m hermes_board ingest --cli codex # 采集入库（增量、脱敏）
+PYTHONPATH=. python3 -m hermes_board serve              # 本地只读 Web 看板 127.0.0.1:8788```
 
 ## 任务卡法典（核心抽象）
 
@@ -54,4 +60,5 @@ DDD 纪律：聚合根为唯一写入模型；跨限界上下文只走 OHS/ACL�
 
 ## License
 
-MIT
+- 新增工程（含 `agentops_hub/`、`hermes_board/`）：Apache-2.0（见 `LICENSE`）
+- 历史快照（`agentops/` v1 框架等，2026-11 之前的 master 提交）：MIT（见 `LICENSE-MIT`）

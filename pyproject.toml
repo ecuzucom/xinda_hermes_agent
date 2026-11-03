@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agentops-hub"
+version = "0.1.0"
+description = "Workspace 级 Agent 自迭代中枢：采集→经验→任务卡→隔离执行→门禁→发布/回滚"
+requires-python = ">=3.10"
+dependencies = ["pyyaml", "jsonschema"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+agentops-loop = "agentops_hub.loop:main"
+agentops-selfupdate = "agentops_hub.selfupdate:main"
+agentops-report = "agentops_hub.report:main"
+hermes-board = "hermes_board.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["agentops_hub*", "hermes_board*"]

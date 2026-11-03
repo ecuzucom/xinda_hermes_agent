@@ -1,0 +1,35 @@
+# ------------------------------------------------------------
+# projects.yaml 片段：把一个新项目登记进中枢
+# 用法：cp 到你的 projects.yaml 里作为 projects: 下的一项，
+#       然后把 <项目id> / repo / gates 换成你自己的（别照抄示例值）。
+# 校验：python3 -m agentops_hub.loop --check
+#       schema: schemas/projects.json（additionalProperties:false，字段名拼错会被拒）
+# ------------------------------------------------------------
+- id: acme-belt                  # 小写字母/数字/下划线/连字符
+  repo: /srv/work/acme-belt      # 必须是**独立 git 仓库根**；不是子目录嵌在大仓里
+  policy: policies/acme-belt.yaml
+  backlog: projects/acme-belt/backlog.yaml
+  lessons: projects/acme-belt/lessons.yaml
+
+  enabled: false                 # 接入期恒为 false；置 true 是人工动作
+  # 置 true 的前置条件（写在这里，不要只写在聊天记录里）：
+  #   1) 脏工作区已由人分批提交并打 tag；
+  #   2) 第一条门禁命令在干净 worktree 里可无人值守通过；
+  #   3) policies/acme-belt.yaml 已按本项目目录树重写（不是复制来的）。
+
+  gate_timeout: 300              # 单条门禁超时（秒）；门禁必须是无人值守可复算命令
+  agent_timeout: 1800            # 单卡执行超时（秒）
+
+  gates:
+    - "python3 -m compileall -q src scripts"
+    - "bash -c 'if [ -d tests ]; then python3 -m pytest tests -q; fi'"
+
+  reload: []                     # 合并后的热重载命令（没有就留空，别写"随便试试"的命令）
+  health: []                     # 重载后的健康检查（会被重试 3 次）
+  snapshots: []                  # 重载前要备份的配置文件绝对路径（回滚时还原）
+  telemetry:                     # 采集源：jsonl/log 尾部会被读进蒸馏环节
+    - /srv/work/acme-belt/data/logs/agent_runs.jsonl
+
+  agent_cmd: ["hermes", "-z", "{prompt}", "--cli", "--yolo"]
+  # 复杂档：卡上 lane: complex 才走这条；未配置时复杂卡**拒跑**，不静默降级到本地小模型
+  complex_agent_cmd: ["hermes", "-z", "{prompt}", "--cli", "--write"]

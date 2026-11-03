@@ -1,0 +1,26 @@
+# agentops_hub 每日自迭代闭环（systemd user unit 模板）
+# @HUB@ 由 bin/install-timers 在安装时替换成本仓绝对路径 —— 不要手工提交替换结果。
+# 装到用户级：install-timers 会 cp 到 ~/.config/systemd/user/ 并 enable --now。
+# 卸载：systemctl --user disable --now agentops-loop.timer agentops-selfupdate.timer
+[Unit]
+Description=agentops_hub 自迭代闭环（采集→排卡→隔离执行→门禁→发布）
+Documentation=file://@HUB@/docs/01-architecture.md
+After=default.target
+Wants=default.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=@HUB@
+Environment=PYTHONPATH=@HUB@
+# systemd 环境没有交互 shell 的 PATH：agent CLI(node) 与解释器所在目录在此补齐。
+# 需要时按本机实际情况取消注释（示例用中性占位路径，绝不提交真实主机路径）。
+# Environment=HERMES_EXTRA_PATH=/srv/agent-cli/bin
+# 并发：同一个 oneshot 单元在上一轮结束前不会被重复激活，真正的单写者是
+# state/loop.lock（flock，抢不到就 LOOP_BUSY 退出码 3）——这里不再加自定义限制。
+# 闭环只做本地 git 与命令执行：不联网、不需要 GPU、不写项目仓库之外的路径。
+PrivateTmp=true
+NoNewPrivileges=true
+ExecStart=@HUB@/bin/loop-runner
+
+[Install]
+WantedBy=default.target

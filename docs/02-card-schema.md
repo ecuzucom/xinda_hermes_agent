@@ -1,0 +1,115 @@
+# 02 · 任务卡 schema：字段语义与铁律
+
+> 机器真源：[`../schemas/backlog.json`](../schemas/backlog.json)。
+> 本文解释**为什么这么设计**，字段名和枚举值以 schema 为准。
+> 校验：`python3 -m agentops_hub.plan --file <backlog.yaml> --check`
+
+## 1. 必填字段
+
+`required` 里 **13 个**是 schema 强制的；`lane` 在 schema 层可选，但路由层事实必填
+（缺省即 local，批量操作的卡不写 `lane: complex` 会被小模型接走），所以按 **14 个必写字段**对待。
+
+| 字段 | 类型 | 语义 | 为什么强制 |
+|---|---|---|---|
+| `id` | `^T-[A-Za-z0-9_-]+$` | 卡号，同时是分支名与证据目录名 | 一切对账（worktree / runs / done 判定）都以它为键 |
+| `objective` | string ≥8 | 一句话目标 | agent 会照字面执行，含糊的目标产出含糊的 diff |
+| `status` | 枚举 6 值 | 状态机位置 | 见 §3 |
+| `risk_level` | `auto/confirm/human` | 这次改动的不可逆程度 | 决定机器有没有资格自动合 |
+| `owner` | string | 谁对这张卡负责（角色名，见 04） | 没有 owner 的卡等于没人对被驳回负责 |
+| `approval` | string | 签字口径 | `human` 级卡此项为空直接校验失败（见 §5） |
+| `priority` | int 0..9 | 数字越小越急 | 见 §4 的依赖约束 |
+| `depends_on` | array | 前置卡 id | 前置未 done 就不许开工；引用不存在的 id 报错；成环报错 |
+| `inputs` | array ≥1 | 开工前要读的东西（只读） | 缺这条 agent 会自己去满仓库翻，容易碰到凭据 |
+| `constraints` | array ≥1 | 禁止事项 + 只能做的事 | 白名单动作枚举（见 03-R3），不写"别乱改" |
+| `acceptance` | array ≥1 | 门禁判 PASS 的口径 | 没有它，"自称完成"无法反驳 |
+| `evidence` | array ≥1 | 产出物路径（必须可复算） | 见 §6 铁律 |
+| `allowed_paths` | array ≥1 | 允许改动的 glob | 越出即 `denied`，且不会污染主工作区 |
+| `lane` | `local/complex` | 派发档位 | 事实必填，见 §2 |
+
+可选字段：`version` / `updated` / `project`（文件级）、`skill`、`origin`、`script`、`note`。
+`additionalProperties: false` —— 拼错字段名会被拒，不会静默忽略（这是刻意的：
+`allowed_path` 少一个 s 就等于没有边界）。
+
+## 2. `lane`：路由含义
+
+| lane | 走哪条命令 | 适用 | 失败口径 |
+|---|---|---|---|
+| `local`（缺省） | `projects.yaml` 的 `agent_cmd` | 单文件/双文件小改、只读分析 + 单文档产出、机械 git 分类 | agent 非零退出即 `error` |
+| `complex` | `complex_agent_cmd`（外派高能力档，cwd 落隔离 worktree） | **>50 文件的批量操作**、跨模块迁移、大范围重构 | 项目未配 `complex_agent_cmd` → **直接 `error` 拒跑** |
+
+关键设计：**复杂卡绝不静默退回本地档**。本地小模型承接批量文件操作的既往结果是
+删掉数百个源文件并自创一个重构模块，所以"降级"比"拒跑"危险得多。
+日志头写 `# lane:`、runs 台账 note 写 `lane=complex`，复盘时能查出是哪个档干的。
+
+## 3. `status`：状态机
+
+```
+backlog → planned → in_progress → review → done
+   ╲          ╲          ╲            ╲
+     ╲          ╲          ╲            ╲ → in_progress（评审要求返工）
+     ▼          ▼          ▼
+   blocked ◄──────────────────（任意态可达，必须带 note 写清解除条件）
+   blocked → backlog（唯一出口，回到待办重新排队）
+   done → ∅（终态，不许回退；错了就开新卡并在 note 引用旧卡）
+```
+
+- 选卡只看 `backlog`/`planned`；`select_next(max_risk="confirm")` 永不选 `human` 卡
+  （机器没有签字资格，选了也只会白烧一轮推理）。
+- 改状态是**行级替换**（只改那一行 `status:`），整份重写会丢掉 backlog.yaml 的注释，
+  而注释里写着这张卡的边界为什么这样划。
+
+## 4. `priority` 与 `depends_on` 的相容约束
+
+约定：**前置卡必须比后卡更急**，即 `priority(卡) > priority(dep)`。
+`plan.select_next` 的排序是「风险升序 → 优先级降序 → id」，如果不满足该约束，
+会出现"前置还没做完但排在后面"的假象，排查代价高。首批卡建议直接用
+`priority: 0`（地基）、`1`（边界显形）、`5`（补测/沉淀）三档。
+
+## 5. `risk_level` 三档
+
+| 档 | 含义 | 机器行为 | 判据来源 |
+|---|---|---|---|
+| `auto` | 纯文档、遥测、台账 | 允许自动闭环直接迭代 | `policies.tiers.auto` |
+| `confirm` | 会改变行为，但门禁能完整覆盖 | 需要评审结论才合入（自动闭环仍会跑，产物进 review） | `policies.tiers.confirm` |
+| `human` | 改错会波及门禁自身 / 运行时安全 / 部署 / 凭据 / 真实数据 | **自动闭环一律 deny**，机器没有人签字资格 | `policies.tiers.human` + `redlines` |
+
+两条硬规定：
+
+1. `risk_level: human` 且 `approval` 为空 → schema 之外的 `plan.validate` 直接报错。
+2. 卡面写 `auto` **不等于**产出是 auto。守卫按实际 diff 重判：
+   删测试、放宽断言（少函数/少断言/多 skip）、命中内容红线，任一成立即升为 human。
+
+## 6. 铁律：`evidence` 必须可复算
+
+`evidence` 只写路径或可重放命令，**不接受"已完成"式文字**。理由：
+一个曾经挂着 `done` 的卡，其证据路径在工作树和所有主干树里都查不到，
+实际根本没开工（见 03-R8）。
+
+合规写法与禁止写法：
+
+| ✅ 合规 | ❌ 禁止 |
+|---|---|
+| `tests/static/test_lesson_xxx.py`（文件存在性可查） | "测试已通过" |
+| `gate-results.md`（含原样失败输出） | "门禁绿" |
+| `bash ci/static.sh` 的输出行数 ≥ 基线 529（数字可复算） | "大概 500 多" |
+| `git log --oneline` 里包含 `agent/<卡号>` 的短 SHA | "已经合了" |
+
+三态记录：**PASS / FAIL / NOT_RUN**。禁止把 NOT_RUN 写成 PASS，禁止"自称通过"；
+门禁输出原样落盘，失败的 stderr 要保留（复盘全靠它，见 `extract.py` 的启发式兜底）。
+
+## 7. `script`：dry-run 假执行器
+
+```yaml
+script:
+  - op: write
+    path: doc/ARCHITECTURE.md
+    content: |
+      # 占位（真执行时由 agent 填充）
+  - op: delete
+    path: doc/old.md
+```
+
+`--dry-run` 时编排器**不 spawn 任何 agent**，只按 `script` 在 worktree 里重放这些操作，
+然后照样跑门禁与守卫。它证明的是"闭环与边界判定成立"，不是"改动做完了"。
+因此：**只有带 `script` 的卡能被 dry-run 选中**；真执行时该字段被忽略。
+runs 台账里这条记录会带 `dry_run: true`，且永不回流为教训候选（防止演练自喂闭环）。

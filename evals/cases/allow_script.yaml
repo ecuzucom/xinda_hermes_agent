@@ -1,0 +1,8 @@
+id: allow-script
+policy: policies/demo.yaml
+ops:
+  - op: write
+    path: scripts/demo.py
+    content: "VALUE = 2\n"
+message: "fix: 调整演示脚本常量"
+expect: {verdict: ok, tier: confirm}

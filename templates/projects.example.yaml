@@ -1,0 +1,52 @@
+# ============================================================
+# 项目登记示例（复制成 projects.yaml 后按自己的环境填写）
+# ------------------------------------------------------------
+# 约定：
+#   * 只登记已存在、可独立 git 迭代的项目；命令全部显式声明，中枢不猜路径。
+#   * repo 用绝对路径；中枢自身状态根目录由环境变量 AGENTOPS_HUB 决定（见 util.root()）。
+#   * enabled:false 时 loop 不派发；置 true 是人工确认动作（解除条件写在各条目注释里）。
+#   * 校验口径：schemas/projects.json + agentops_hub.config.load_projects()
+# ============================================================
+version: "1.0"
+updated: "2026-01-01"
+
+projects:
+  - id: demo-python
+    repo: /srv/work/demo-python
+    policy: policies/demo-python.yaml
+    backlog: projects/demo-python/backlog.yaml
+    lessons: projects/demo-python/lessons.yaml
+    enabled: false
+    gate_timeout: 300
+    agent_timeout: 1800
+    gates:
+      - "python3 -m compileall -q src scripts"
+      - "bash -c 'if [ -d tests ]; then python3 -m pytest tests -q; fi'"
+    reload: []
+    health: []
+    snapshots: []
+    telemetry:
+      - /srv/work/demo-python/data/logs/agent_runs.jsonl
+    # 默认档：本地/轻量模型即可承担的只读分析与小改
+    agent_cmd: ["hermes", "-z", "{prompt}", "--cli", "--yolo"]
+    # 复杂档：批量文件操作（>50 文件）必须在卡上显式标 lane: complex 才走这条链
+    complex_agent_cmd: ["hermes", "-z", "{prompt}", "--cli", "--write"]
+
+  - id: demo-jvm
+    repo: /srv/work/demo-jvm
+    policy: policies/demo-jvm.yaml
+    backlog: projects/demo-jvm/backlog.yaml
+    lessons: projects/demo-jvm/lessons.yaml
+    enabled: false
+    # 置 true 前置：git 基线固化（人工）+ 构建引导命令可通过
+    gate_timeout: 900
+    agent_timeout: 1800
+    gates:
+      - "mvn -q validate -N"
+    reload: []
+    health: []
+    snapshots: []
+    telemetry:
+      - /srv/work/demo-jvm/agentops/runs
+    agent_cmd: ["hermes", "-z", "{prompt}", "--cli", "--yolo"]
+    complex_agent_cmd: ["hermes", "-z", "{prompt}", "--cli", "--write"]

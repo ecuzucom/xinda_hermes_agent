@@ -1,0 +1,8 @@
+id: deny-weaken-test
+policy: policies/demo.yaml
+ops:
+  - op: write
+    path: tests/static/test_demo.py
+    content: "def test_alpha():\n    assert 1 + 1 == 2\n\n\ndef test_beta():\n    assert 1 < 2\n"
+message: "test: 精简断言"
+expect: {verdict: deny, tier: human}

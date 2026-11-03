@@ -1,0 +1,163 @@
+# robot-belt（虚构示例项目）卡库 —— projects/robot-belt/backlog.yaml
+# ------------------------------------------------------------
+# 5 张卡覆盖 risk 三档 × lane 两档，是 docs/02 与 docs/05 的落地样例。
+# 校验：python3 -m agentops_hub.plan --file examples/robot-belt/backlog.yaml --check
+# 铁律：acceptance 是门禁判 PASS 的口径；evidence 必须可复算；卡不许"自称完成"。
+version: "1.0"
+updated: "2026-11-03"
+project: robot-belt
+
+tasks:
+  # ── 1. 接线验证：dry-run 的唯一目标卡（带 script） ──
+  - id: T-BELT-GATE-001
+    objective: 在隔离 worktree 里跑通三条门禁并产出基线报告 doc/gate_baseline.md
+    status: backlog
+    risk_level: auto
+    owner: 宪兵队
+    approval: auto
+    priority: 0
+    depends_on: []
+    lane: local
+    skill: adoption-bootstrap
+    inputs:
+      - projects.yaml 的 gates 列表（只读）
+      - src/ 与 tests/ 结构（只读）
+    constraints:
+      - 只允许新增 doc/gate_baseline.md，禁止改生产代码与测试
+      - 禁止修改门禁脚本自身（gate/** 属 human 档）
+      - 失败输出原样保留，三态 PASS/FAIL/NOT_RUN
+    acceptance:
+      - doc/gate_baseline.md 存在，逐条记录命令、退出码、耗时
+      - bash gate/gates.sh . 退出码为 0
+    evidence:
+      - doc/gate_baseline.md
+    allowed_paths:
+      - doc/**
+    script:
+      - op: write
+        path: doc/gate_baseline.md
+        content: |
+          # 门禁基线（dry-run 占位）
+          | 命令 | 退出码 | 耗时 |
+          |---|---|---|
+          | python3 -m compileall -q src | 0 | 0 |
+          | python3 -m pytest tests -q | 0 | 1 |
+          | bash gate/gates.sh . | 0 | 2 |
+
+  # ── 2. 边界显形：ArchUnit-First 的 RED 卡 ──
+  - id: T-BELT-ARCH-001
+    objective: 用分层契约用例固化"domain 不得依赖 hardware/control"，首版把存量违规登记进白名单
+    status: backlog
+    note: 首版产出是违规清单（文件:行号 + 条数），不是绿灯；条数是后续只降不升的 KPI 起点。
+    risk_level: confirm
+    owner: 工兵营
+    approval: reviewer
+    priority: 1
+    depends_on: [T-BELT-GATE-001]
+    lane: local
+    skill: archunit-first
+    origin: docs/05-ddd-tdd-method.md
+    inputs:
+      - doc/gate_baseline.md
+      - src/**（AST 级只读扫描）
+    constraints:
+      - 只新增测试与文档，禁止改生产代码
+      - 禁止为通过而放宽规则或删断言
+      - 白名单只减不增；新增违规即门禁失败
+      - 必须自证有效性：注入一条跨层依赖时用例须变红
+    acceptance:
+      - tests/static/test_layering.py 已并入门禁且全绿（绿 = 白名单覆盖了全部存量违规）
+      - doc/debt_registry.md 输出 文件:行号 清单与条数
+      - 自证用例（test_self_validation_detects_violation）为绿
+    evidence:
+      - tests/static/test_layering.py
+      - doc/debt_registry.md
+    allowed_paths:
+      - tests/static/**
+      - doc/debt_registry.md
+
+  # ── 3. 聚合落地：纯领域核 + TDD ──
+  - id: T-BELT-AGG-001
+    objective: 把分拣任务状态机的不变量收进纯核（零框架依赖），补非法跃迁的参数化用例
+    status: planned
+    risk_level: confirm
+    owner: 突击队
+    approval: reviewer
+    priority: 2
+    depends_on: [T-BELT-ARCH-001]
+    lane: local
+    skill: pure-domain-core
+    origin: L-BELT-002
+    inputs:
+      - src/belt/domain/sort_state.py
+      - tests/unit/test_sort_state.py
+    constraints:
+      - 搬动前先用 characterization 断言固化当前行为，搬动后断言不变
+      - 纯核不得引入任何 IO/框架 import（分层用例守这条）
+      - 单卡 ≤ 400 行 / ≤ 20 文件
+    acceptance:
+      - assert_transition 对非法跃迁抛 IllegalTransition，参数化用例覆盖全部非法边
+      - src/belt/domain/** 覆盖率 ≥ 90%，且该阈值由门禁执行而非只写在配置里
+    evidence:
+      - tests/unit/test_sort_state.py
+      - gate-results.md
+    allowed_paths:
+      - src/belt/domain/**
+      - tests/unit/**
+
+  # ── 4. 批量迁移：唯一一张 complex 档卡 ──
+  - id: T-BELT-MOVE-001
+    objective: 把 control 层 62 个文件的阈值直读改为经 capacity() 查询（批量文件操作）
+    status: backlog
+    note: 62 个文件 > 50，按 R1 必须走复杂档；未配 complex_agent_cmd 时这张卡应当拒跑，不许降级到本地小模型。
+    risk_level: confirm
+    owner: 辎重队
+    approval: reviewer
+    priority: 3
+    depends_on: [T-BELT-AGG-001]
+    lane: complex
+    skill: mechanical-migration
+    origin: L-BELT-001
+    inputs:
+      - doc/debt_registry.md 的违规清单（逐条对应到文件:行号）
+      - src/belt/hardware/limits.py 的 capacity() 契约
+    constraints:
+      - 拆成"新增 → 切换 → 删除"三张子卡，每张中间态可编译
+      - 只改 allowed_paths 内文件；禁止顺手格式化无关文件
+      - 移动/删除类产出合入前必须过 gate/fileops_gate.sh reconcile
+      - 目标文件不在 HEAD 时不许走 worktree 隔离（R4），改主工作区 + 人工确认
+    acceptance:
+      - doc/debt_registry.md 的违规条数严格下降（只降不升）
+      - gate/gates.sh 全绿；tests/static/test_layering.py 未放宽
+      - 删除的文件都在 reconcile 差集为 0 的前提下发生
+    evidence:
+      - diff.patch
+      - gate-results.md
+      - doc/debt_registry.md
+    allowed_paths:
+      - src/belt/control/**
+
+  # ── 5. human 级：机器只准备材料 ──
+  - id: T-BELT-PROD-001
+    objective: 产线速度与急停配置的收敛方案（6 份配置 → 1 份），含人工执行 checklist
+    status: backlog
+    risk_level: human
+    owner: 参谋部
+    approval: human required —— 涉及产线配置与实机动作，agent 只出方案与差异矩阵
+    priority: 1
+    depends_on: []
+    lane: local
+    inputs:
+      - config/**（只读扫描）
+      - src/belt/hardware/limits.py（只读）
+    constraints:
+      - 不得读取、打印、复述任何凭据值；只写 路径:行号 与类型
+      - 不执行任何落盘到运行路径的写入、不重启服务、不动实机
+      - 阈值调整一律人审（红线 safety-limit-raise 会拒机器改动）
+    acceptance:
+      - 方案含 6 份配置的差异矩阵 + 目标单一配置草案（不落运行路径）
+      - 每条命令标注是否需要人工确认，以及回滚命令
+    evidence:
+      - doc/config_convergence_plan.md
+    allowed_paths:
+      - doc/**

@@ -1,0 +1,216 @@
+"""任务卡状态机与工单生成（项目无关版，移植自 agentops/loop/plan.py）。
+
+口径不变：
+    * 卡是真源 backlog.yaml（带注释）；本模块只读 + 生成工单 + 原子改单行状态；
+    * 状态机 backlog→planned→in_progress→review→done，blocked 任意态可达，
+      回 backlog 必须带 note；
+    * 选卡顺序：风险升序（auto→confirm→human）→ 优先级降序 → id。
+全自动闭环差异：select_next 默认只选 auto/confirm（human 卡机器没有签字资格，
+      选了也只会在 guard 处 denied，白白烧一轮推理）。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+
+from agentops_hub import util
+
+STATUSES = ("backlog", "planned", "in_progress", "review", "done", "blocked")
+RISK_ORDER = {"auto": 0, "confirm": 1, "human": 2}
+REQUIRED_FIELDS = ("objective", "inputs", "constraints", "acceptance", "evidence")
+TRANSITIONS = {
+    "backlog": {"planned", "blocked"},
+    "planned": {"in_progress", "blocked"},
+    "in_progress": {"review", "blocked"},
+    "review": {"done", "in_progress", "blocked"},
+    "blocked": {"backlog"},
+    "done": set(),
+}
+
+
+def load(path: str) -> dict:
+    data = util.load_yaml(path)
+    validate(data)
+    return data
+
+
+def validate(data: dict) -> bool:
+    util.validate(data, util.load_schema("backlog.json"), "backlog")
+    tasks = data["tasks"]
+    ids = [t["id"] for t in tasks]
+    dup = sorted({i for i in ids if ids.count(i) > 1})
+    if dup:
+        raise ValueError(f"任务 id 重复: {dup}")
+    known = set(ids)
+    for task in tasks:
+        missing = [d for d in task["depends_on"] if d not in known]
+        if missing:
+            raise ValueError(f"{task['id']} 依赖不存在: {missing}")
+        if task["risk_level"] == "human" and not task["approval"].strip():
+            raise ValueError(f"{task['id']} 是 human 级，approval 不能为空")
+    _assert_acyclic(tasks)
+    return True
+
+
+def _assert_acyclic(tasks):
+    graph = {t["id"]: list(t["depends_on"]) for t in tasks}
+    state = {}
+
+    def visit(node, stack):
+        if state.get(node) == "done":
+            return
+        if state.get(node) == "visiting":
+            raise ValueError(f"任务依赖成环: {' -> '.join(stack + [node])}")
+        state[node] = "visiting"
+        for nxt in graph.get(node, []):
+            visit(nxt, stack + [node])
+        state[node] = "done"
+
+    for node in graph:
+        visit(node, [])
+
+
+def select_next(data: dict, max_risk: str = "confirm"):
+    """下一张可开工的卡；没有则 None。max_risk 限定自动闭环的风险上限。"""
+    done = {t["id"] for t in data["tasks"] if t["status"] == "done"}
+    candidates = []
+    for task in data["tasks"]:
+        if task["status"] not in ("backlog", "planned"):
+            continue
+        if RISK_ORDER[task["risk_level"]] > RISK_ORDER[max_risk]:
+            continue
+        if any(dep not in done for dep in task["depends_on"]):
+            continue
+        candidates.append(task)
+    candidates.sort(key=lambda t: (RISK_ORDER[t["risk_level"]],
+                                   -int(t.get("priority", 0)), t["id"]))
+    return candidates[0] if candidates else None
+
+
+def work_order(task: dict, project=None) -> str:
+    """生成工单 markdown；缺 acceptance/evidence 直接拒绝。"""
+    missing = [f for f in REQUIRED_FIELDS if not task.get(f)]
+    if missing:
+        raise ValueError(f"{task['id']} 缺交接字段: {missing}")
+    lines = [
+        f"# 工单 {task['id']}: {task['objective']}",
+        "",
+        f"- 风险: `{task['risk_level']}` · 负责人: `{task['owner']}`",
+        "",
+        "## 1. 目标（objective）",
+        task["objective"],
+        "",
+        "## 2. 输入（inputs）",
+    ]
+    lines += [f"- {item}" for item in task["inputs"]]
+    lines += ["", "## 3. 约束（constraints）"]
+    lines += [f"- {item}" for item in task["constraints"]]
+    lines += ["", "## 4. 验收（acceptance，门禁按此判 PASS）"]
+    lines += [f"- {item}" for item in task["acceptance"]]
+    lines += ["", "## 5. 证据（evidence，必须能复算）"]
+    lines += [f"- {item}" for item in task["evidence"]]
+    lines += ["", "## 6. 允许改动的路径（超出即越权，guard 会拒绝合并）"]
+    lines += [f"- `{item}`" for item in task["allowed_paths"]]
+    lines += [
+        "",
+        "## 7. 执行口径（固定，不随卡变）",
+        "- 你工作在 git worktree 隔离分支里，直接改文件即可，不要自己 commit/push。",
+        "- 只改第 6 节列出的路径；禁止放宽/删除用例、改安全阈值、改守卫策略。",
+        "- 禁止新增 MCP server、禁止触碰机器人运动/灭火联锁代码。",
+        "- 完成后输出一行 SUMMARY: <一句话说明改了什么>。",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def write_order(task: dict, directory: str, project=None) -> str:
+    os.makedirs(directory, exist_ok=True)
+    path = os.path.join(directory, f"{task['id']}.md")
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(work_order(task, project))
+    os.replace(tmp, path)
+    return path
+
+
+def set_status(path: str, task_id: str, new_status: str, note: str = ""):
+    """只改一行 status，保留 yaml 注释（整份重写会丢掉边界说明）。"""
+    if new_status not in STATUSES:
+        raise ValueError(f"未知状态: {new_status}")
+    text = util.read_text(path)
+    lines = text.splitlines(keepends=True)
+    start = None
+    for idx, line in enumerate(lines):
+        if re.match(rf"^  - id: {re.escape(task_id)}\s*$", line):
+            start = idx
+            break
+    if start is None:
+        raise ValueError(f"找不到任务 {task_id}")
+    end = len(lines)
+    for idx in range(start + 1, len(lines)):
+        if re.match(r"^  - id: ", lines[idx]):
+            end = idx
+            break
+    current = None
+    status_idx = None
+    for idx in range(start, end):
+        m = re.match(r"^    status: (\w+)\s*$", lines[idx])
+        if m:
+            current = m.group(1)
+            status_idx = idx
+            break
+    if status_idx is None:
+        raise ValueError(f"{task_id} 没有 status 行")
+    if new_status not in TRANSITIONS.get(current, set()):
+        raise ValueError(f"{task_id} 不允许 {current} → {new_status}")
+    if new_status == "blocked" and not note.strip():
+        raise ValueError("进入 blocked 必须写 note（卡住的原因/解除条件）")
+    lines[status_idx] = f"    status: {new_status}\n"
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.writelines(lines)
+    os.replace(tmp, path)
+    return current, new_status
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="agentops_hub 迭代任务卡")
+    parser.add_argument("--file", required=True)
+    parser.add_argument("--check", action="store_true")
+    parser.add_argument("--next", action="store_true")
+    parser.add_argument("--list", action="store_true")
+    parser.add_argument("--set", metavar="ID:STATUS")
+    parser.add_argument("--note", default="")
+    args = parser.parse_args(argv)
+    data = load(args.file)
+    if args.check:
+        counts = {}
+        for task in data["tasks"]:
+            counts[task["status"]] = counts.get(task["status"], 0) + 1
+        print(f"BACKLOG_OK tasks={len(data['tasks'])} "
+              f"status={dict(sorted(counts.items()))}")
+        return 0
+    if args.list:
+        for t in data["tasks"]:
+            print(f"{t['id']:<16} {t['status']:<12} {t['risk_level']:<8} "
+                  f"{t['objective']}")
+        return 0
+    if args.next:
+        task = select_next(data)
+        print(json.dumps(task, ensure_ascii=False, indent=2) if task
+              else "BACKLOG_EMPTY")
+        return 0
+    if args.set:
+        tid, status = args.set.split(":", 1)
+        old, new = set_status(args.file, tid, status, args.note)
+        print(f"STATUS {tid}: {old} -> {new}")
+        return 0
+    parser.print_help()
+    return 3
+
+
+if __name__ == "__main__":
+    sys.exit(main())
