@@ -1,0 +1,44 @@
+# 军团 division registry（FC-02 真源表）
+# ------------------------------------------------------------
+# 定位: 三战线由谁执行、拿什么门禁、真源在哪、当前缺口是什么。
+# 边界: 不写任何凭据；路径用 <ws> 占位（= 本机工作根，默认 /tools/workspace），
+#       scripts/legion_check.py 在运行时按 WS_ROOT 展开并做 drift 对账。
+# ------------------------------------------------------------
+version: "1.0"
+updated: "2026-11-04"
+divisions:
+  - id: inspect-robot-ws
+    repo: "<ws>/inspect_robot_ws"
+    stack: "ROS 2 Humble · Python+C++"
+    ledger: "<ws>/inspect_robot_ws/agentops/loop/backlog.yaml"
+    gate: "bash ci/static.sh && python3 -m agentops.loop.plan --check"
+    owner_profile: engineer
+    risk_policy: "安全面(fire_exec/rosclaw)一律 confirm；纯测/文档 auto"
+    source_of_truth: "<ws>/inspect_robot_ws/doc/00_总纲.md"
+    known_gaps:
+      - "AG-15/16/18 三张 confirm 卡待人类批准锚点"
+      - "他人 staged .gitignore 的 test/ 规则会静默吞包内测试（HC-06）"
+
+  - id: xinda-zy
+    repo: "<ws>/xinda_zy"
+    stack: "Java 17 · Spring Boot 3.5 · Maven 29 模块"
+    ledger: "<ws>/xinda_zy/项目文档/测试破冰_W0_尝试报告_20261103.md（§九 卡草案 XD-01..04）"
+    gate: "mvn -o -s <settings> -Djacoco.skip=true -pl <module> surefire:test（-Xmx1g 配方）"
+    owner_profile: engineer
+    risk_policy: "DDD_BLUEPRINT C1–C14 边界 + ADR-0001；重复域裁定 risk=human"
+    source_of_truth: "<ws>/xinda_zy/项目文档/DDD_BLUEPRINT_限界上下文地图_20261102.md"
+    known_gaps:
+      - "132 项他人脏变更未落定，domain/aggregate 整目录未跟踪 ⇒ HEAD 不可独立编译（HC-05）"
+      - "53 个 .flattened-pom.xml 被跟踪，正规 install 即污染（HC-04）"
+
+  - id: yiye-main
+    repo: "<ws>/yiye-main"
+    stack: "Java 8 · Spring Boot 2.7 · yudao 单体 24 聚合/63 模块"
+    ledger: "<ws>/yiye-main/agentops/loop/backlog.yaml"
+    gate: "docs/agent/BUILD_BASELINE 真值表逐行更新；-DskipTests 不算证据"
+    owner_profile: engineer
+    risk_policy: "垃圾件只归档不删除；JDK/SB 升级属 human ADR"
+    source_of_truth: "<ws>/yiye-main/docs/agent/MODULE_REGISTRY.yaml"
+    known_gaps:
+      - "索引约 2.4 万条 phpcode→archive 暂存条目待人工复核（staged_load 实弹已拦）"
+      - "构建环境 JDK21/Maven3.9.9 与工程声明 jdk8 不符，根因诊断在途（YY-01）"
