@@ -17,7 +17,7 @@
                      "allowed_paths", "depends_on"],
         "additionalProperties": false,
         "properties": {
-          "id": {"type": "string", "pattern": "^AG-[0-9]{2}$"},
+          "id": {"type": "string", "pattern": "^[A-Z]{2,4}-[0-9]{2,3}(\\.[0-9])?$"},
           "objective": {"type": "string", "minLength": 8},
           "inputs": {"type": "array", "minItems": 1, "items": {"type": "string"}},
           "constraints": {"type": "array", "minItems": 1, "items": {"type": "string"}},
