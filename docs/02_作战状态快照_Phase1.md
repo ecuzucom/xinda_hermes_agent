@@ -3,7 +3,7 @@
 | 战线 | Phase 1 结果 | 关键提交 | 门禁真值 |
 |---|---|---|---|
 | inspect_robot_ws | AG-15..18 四卡登记（fire_exec/rosclaw 拆分均 confirm 级） | `509a666` (develop, 未push) | BACKLOG_OK tasks=18；ci/static.sh 532 passed/1 failed/1 skipped + patrol 38 passed；唯一红为他人 WIP 未跟踪用例与 doc/05 数字漂移，未代改 |
-| xinda_zy | W0 测试破冰进行中（详见 项目文档/测试破冰 报告） | — | mvn 首次真实执行结果见 XD 报告 |
+| xinda_zy | **W0 破冰成功**：`xinda-module-tms-order` surefire 首跑 **112/112 绿**（47 份报告落盘），上游 xinda-common 71/71、common-domain 18/18（含 ArchUnit）全绿；XD-01..04 卡草案随报告产出 | 报告 `项目文档/测试破冰_W0_尝试报告_20261103.md`（工作区 132 项脏变更 diff 为空，未污染） | 根因修正：非「fd OOM」——是 ①`${revision}`+flatten 互锁（53 个 .flattened-pom.xml 被 git 跟踪，正规 install 即污染）②tms-order 2 个测试类引用不存在的 `Order`/`Address` ⇒ **HEAD 单独不可编译**，蓝本「样板冻结✅」宣称失实 ③hs_err 是 G1 SIGSEGV，`-Xmx1g`+单镜像 settings 可避 |
 | yiye-main | YY-00 清场 25 件归档(20 git mv rename100%) + 5 脚本路径参数化 + YY 四卡登记 | `1cbad863` (pro, 未push) | YY-01 编译试点=红：reactor 阶段 `version can neither be null/empty/blank`；环境 Maven3.9.9+JDK21 与 jdk8 声明不符 → 立 ADR 议题 risk=human |
 
 ## 风险登记（需人类复核）
