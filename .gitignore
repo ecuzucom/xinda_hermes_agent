@@ -22,6 +22,9 @@
 /projects.yaml
 /policies/robot-belt.yaml
 /projects/robot-belt/
+agentops/guard/paths.yaml
+agentops/loop/backlog.yaml
+agentops/memory/lessons.yaml
 # 注意：`projects/<id>/backlog.yaml`（卡库）与 `policies/<id>.yaml` 是**该入库的真源**
 # （docs/01 L3/L4）——上面三行只排除演练现场生成的那一份。若你的卡库里必然写着
 # 内部模块名，请按自己的目录名追加忽略项，别把这条规则当成"卡不版本化"。
