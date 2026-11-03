@@ -38,7 +38,10 @@ python3 -m agentops.inventory             # INVENTORY_OK agents=N drift=0
 # 会话执行看板（只读：解析各 agent CLI 历史会话 → 任务/失败/经验统计）
 PYTHONPATH=. python3 -m hermes_board sources            # 六套 CLI 数据源盘点
 PYTHONPATH=. python3 -m hermes_board ingest --cli codex # 采集入库（增量、脱敏）
-PYTHONPATH=. python3 -m hermes_board serve              # 本地只读 Web 看板 127.0.0.1:8788```
+PYTHONPATH=. python3 -m hermes_board serve              # 本地只读 Web 看板 127.0.0.1:8788
+```
+
+推送/发布前一条命令复算全部判据：`bash scripts/all_gate.sh` → `ALL_GATE_OK`
 
 ## 任务卡法典（核心抽象）
 

@@ -1,0 +1,28 @@
+version: "1.0"
+updated: "2026-11-04"
+tiers:
+  human:
+    - path: "ci/**"
+      reason: 门禁自身
+    - path: "src/rosclaw/src/safety_validator.cpp"
+      reason: 运行时安全判定唯一落点（doc/00 裁定）
+    - path: "src/rosclaw/config/safety_config.yaml"
+      reason: 安全阈值唯一真源
+    - path: "src/insp_fire_exec/**"
+      reason: 灭火触发权唯一落点，六级联锁判据
+    - path: "agentops/guard/**"
+      reason: 守卫定义自身（改 policy=改门禁）
+    - path: "tests/hil/**"
+      reason: 真机门禁
+  confirm:
+    - path: "src/**"
+      reason: 业务源码
+    - path: "tests/**"
+      reason: 测试改动需评审口径
+    - path: "config/**"
+      reason: 运行配置
+  auto:
+    - path: "doc/**"
+      reason: 文档
+    - path: "data/logs/team/**"
+      reason: 遥测与证据

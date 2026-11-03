@@ -1,0 +1,22 @@
+version: "1.0"
+updated: "2026-11-04"
+tiers:
+  human:
+    - path: "AGENTS.md"
+      reason: 硬边界策略自身
+    - path: ".github/**"
+      reason: CI 定义自身
+    - path: "**/src/main/resources/application*prod*.*"
+      reason: 生产配置（已去危险默认值，见 T-YIYE-SEC-001）
+    - path: "sql/**"
+      reason: 迁移与演示数据
+    - path: "agentops/**"
+      reason: 治理目录（runs/lessons 是真源）
+  confirm:
+    - path: "yudao-module-*/**"
+      reason: 模块源码（63 模块须对 MODULE_REGISTRY 真源表）
+  auto:
+    - path: "docs/**"
+      reason: 文档与真值表
+    - path: "archive/**"
+      reason: 归档区（只进不出）

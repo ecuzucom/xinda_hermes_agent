@@ -1,0 +1,22 @@
+version: "1.0"
+updated: "2026-11-04"
+tiers:
+  human:
+    - path: "xinda-framework/xinda-spring-boot-starter-test/**/archunit/**"
+      reason: ArchUnit 门禁定义自身
+    - path: "**/src/main/resources/application-prod*.*"
+      reason: 生产配置
+    - path: "sql/**"
+      reason: 数据定义/迁移不可逆
+    - path: ".github/workflows/**"
+      reason: CI 定义自身
+    - path: "**/pom.xml"
+      reason: 构建定义（revision/flatten 互锁，误改全局炸）
+  confirm:
+    - path: "**/src/main/java/**"
+      reason: 业务源码，须守 DDD_BLUEPRINT C1–C14 与 ADR-0001
+    - path: "**/src/test/java/**"
+      reason: 测试改动需评审口径
+  auto:
+    - path: "项目文档/**"
+      reason: 台账与报告
