@@ -1,0 +1,126 @@
+"""错误归因：全仓唯一真源（derive / states / issues / experience 共用）。
+
+为什么单独一层
+    合并前有两份归因规则：`derive._classify_error`（5 类）与问题层的规则表
+    （另 11 类），口径漂移导致「同一条 429 在任务上叫 rate_limited、在问题里叫
+    quota_limited」。归因只写一遍，任务状态、模型请求、问题条目才可比。
+
+规则顺序即优先级，命中第一条即返回：
+    1. 模型侧硬信号（配额 / 认证 / 模型不可用 / 上下文超限）——最确定，先定性；
+    2. 传输与响应形态（超时 / 网络 / 空响应 / 坏响应 / 截断）；
+    3. 环境与执行面（安全拦截 / 工具被拒 / 路径 / 依赖 / 显存）——最易被泛化词误命中，
+       所以放最后，且 security_block 必须先于 tool_denied（见下方注释）。
+"""
+from __future__ import annotations
+
+import re
+
+# (归因名, 命中规则)。名字同时是 tasks.error_type 与 model_calls.error_type 的取值。
+ERROR_KINDS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("quota_limited", re.compile(
+        r"429|rate.?limit|too many requests|insufficient_quota|"
+        r"quota[_ ]?(exhausted|limited)|over.{0,8}usage|usage limit|credit usage|"
+        r"daily usage|overloaded", re.I)),
+    ("auth_failed", re.compile(
+        r"\b40[13]\b|unauthorized|forbidden|invalid.?api.?key|authentication|"
+        r"token.{0,12}(expired|invalid)", re.I)),
+    ("model_unavailable", re.compile(
+        r"model.{0,20}(not found|not installed|unavailable)|no such model|503|"
+        r"service unavailable|bad gateway", re.I)),
+    ("context_overflow", re.compile(
+        r"context.{0,12}(length|window|overflow)|too many tokens|maximum context|"
+        r"pre.?tokens|prompt is too long", re.I)),
+    ("timeout", re.compile(
+        r"timeout|timed out|ETIMEDOUT|408|deadline exceeded|first payload|"
+        r"socket hang ?up|ECONNRESET", re.I)),
+    ("transport_error", re.compile(
+        r"NetworkAttemptError|ModelTransportError|ECONNREFUSED|connection refused|"
+        r"connection reset|dial tcp|network|fetch failed", re.I)),
+    ("empty_response", re.compile(
+        r"EmptyAssistantCompletion|empty.{0,12}(response|body)|"
+        r"is_empty_response_body", re.I)),
+    ("bad_response", re.compile(
+        r"BAD_REQUEST|400|invalid request|json.?decode|unexpected.{0,8}(key|token)|"
+        r"error decoding", re.I)),
+    ("truncated_output", re.compile(
+        r"max_tokens|finish_reason.{0,8}length|truncat", re.I)),
+    # 安全拦截必须排在 tool_denied 之前：sandbox / 只读文件系统是**环境策略**拒绝，
+    # 与用户手动 deny 一次工具调用不是一类；顺序颠倒会把环境缺陷误判成人工干预，
+    # 进而让「等待人工确认」的统计虚高。
+    ("security_block", re.compile(
+        r"Security: Blocked|sandbox|untrusted folder|Operation not permitted|"
+        r"read-only file system", re.I)),
+    ("tool_denied", re.compile(
+        r"denied|permission|not allowed|blocked", re.I)),
+    ("path_error", re.compile(
+        r"ENOENT|no such file|not found:|File does not exist|"
+        r"filename not specified|absolute path", re.I)),
+    ("missing_dependency", re.compile(
+        r"command not found|ModuleNotFoundError|No module named|cannot find symbol|"
+        r"Could not resolve dependencies|BUILD FAILURE", re.I)),
+    ("gpu_oom", re.compile(
+        r"out of memory|OOM|CUDA error|ggml_cuda|failed to allocate|"
+        r"insufficient memory|显存", re.I)),
+)
+
+# 归因名 → 中文标签（看板与报告展示用；键必须覆盖 ERROR_KINDS 全部取值）
+KIND_LABEL = {
+    "quota_limited": "配额/限流",
+    "auth_failed": "认证失败",
+    "model_unavailable": "模型不可用",
+    "context_overflow": "上下文超限",
+    "timeout": "超时",
+    "transport_error": "传输错误",
+    "empty_response": "空响应",
+    "bad_response": "请求/响应格式错误",
+    "truncated_output": "输出被截断",
+    "tool_denied": "工具被拒",
+    "path_error": "路径不存在",
+    "missing_dependency": "依赖缺失",
+    "gpu_oom": "显存不足",
+    "security_block": "安全拦截",
+}
+
+# HTTP 状态码兜底（错误文本没命中任何规则时用）
+_STATUS_KIND = {
+    400: "bad_response", 401: "auth_failed", 403: "auth_failed",
+    404: "model_unavailable", 408: "timeout", 422: "bad_response",
+    429: "quota_limited", 500: "model_unavailable", 502: "model_unavailable",
+    503: "model_unavailable", 504: "timeout",
+}
+
+
+def classify_error(text: object = None, status_code: object = None) -> str:
+    """把错误文本 / HTTP 状态码归一成 ERROR_KINDS 里的名字；判不出返回空串。"""
+    blob = "" if text is None else str(text)
+    for kind, pattern in ERROR_KINDS:
+        if pattern.search(blob):
+            return kind
+    try:
+        code = int(status_code) if status_code not in (None, "") else 0
+    except (TypeError, ValueError):
+        code = 0
+    if code:
+        return _STATUS_KIND.get(code, "model_unavailable" if 500 <= code < 600 else "")
+    return ""
+
+
+# 终态：可以进成功率/失败率分母的状态
+TERMINAL_STATUSES = ("success", "failed", "interrupted", "timeout", "quota_limited")
+TERMINAL_SQL = "('success','failed','interrupted','timeout','quota_limited')"
+
+# 八态（需求口径）：排队中 / 运行中 / 等待人工确认 / 成功 / 失败 / 中断 / 超时 / 配额受限
+TASK_STATUSES = ("queued", "running", "awaiting_human", "success", "failed",
+                 "interrupted", "timeout", "quota_limited")
+
+STATUS_LABEL = {
+    "queued": "排队中",
+    "running": "运行中",
+    "awaiting_human": "等待人工确认",
+    "success": "成功",
+    "failed": "失败",
+    "interrupted": "中断",
+    "timeout": "超时",
+    "quota_limited": "配额受限",
+    "unknown": "无终态信号",
+}

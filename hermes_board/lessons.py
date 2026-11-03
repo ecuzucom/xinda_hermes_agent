@@ -52,7 +52,8 @@ def extract(conn) -> int:
         conn, """SELECT t.cli, COALESCE(NULLIF(mc.model,''),'unknown') model,
                  COUNT(*) n, SUM(CASE WHEN t.status IN ('failed','timeout') THEN 1 ELSE 0 END) fails
         FROM tasks t LEFT JOIN model_calls mc ON mc.task_id = t.task_id
-        GROUP BY t.cli, model HAVING n >= 4 AND 1.0*fails/n >= 0.5""")
+        GROUP BY t.cli, COALESCE(NULLIF(mc.model,''),'unknown')
+        HAVING n >= 4 AND 1.0*fails/n >= 0.5""")
     for r in bad:
         lesson = _lesson(
             "avoid_combo",

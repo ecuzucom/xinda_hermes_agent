@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# oagent 启动垫片：把仓库根加入 PYTHONPATH 后走 python3 -m oagent（干净检出即可用，无需 pip install）
+# 额外参数原样透传，如: bin/oagent run "把测试跑绿" --json
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export PYTHONPATH="$HERE${PYTHONPATH:+:$PYTHONPATH}"
+cd "$HERE"
+exec "${HERMES_PYTHON:-python3}" -m oagent "$@"

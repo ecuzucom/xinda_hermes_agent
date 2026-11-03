@@ -1,9 +1,16 @@
-"""SQLite 落库层：建表、幂等写入、增量指纹。
+"""SQLite 落库层：建表、幂等写入、增量指纹、就地补列迁移。
 
 落库原则：
 - **幂等**：同一 `call_id` / `task_id` 重复写入覆盖，不产生重复行。
 - **可增量**：`ingest_state` 记录每个源文件的指纹，未变化的文件直接跳过。
 - **不落原文**：所有文本字段在写入前已脱敏截断（见 util.safe_text）。
+- **可演进**：`CREATE TABLE IF NOT EXISTS` 不会给已存在的表补新列，因此每次
+  `init_db` 都按 `SCHEMA_COLUMNS` 做一次 `ALTER TABLE ADD COLUMN` 差量迁移——
+  老库就地升级不丢数据，新库一次建全。
+
+时间口径（全仓统一）：`*_at` / `ts` 一律是 `util.norm_ts` 归一后的
+`YYYY-MM-DDTHH:MM:SS` 文本。该形态**字典序即时间序**，所以状态机可以直接用
+字符串比较做新鲜度判定，不必在 SQL 里做时间函数换算。
 """
 from __future__ import annotations
 
@@ -50,7 +57,29 @@ CREATE TABLE IF NOT EXISTS sessions (
     cost_usd         REAL,
     compression_count INTEGER DEFAULT 0,
     data_completeness TEXT,
-    ingested_at      TEXT
+    ingested_at      TEXT,
+    -- 事件流源（segments）补齐的维度
+    provider         TEXT,
+    last_event_at    TEXT,
+    session_id       TEXT,
+    run_id           TEXT,
+    permission_mode  TEXT,
+    cli_version      TEXT,
+    ctx_len          INTEGER,
+    prompt_summary   TEXT,
+    output_summary   TEXT,
+    tool_trace       TEXT,
+    n_turns          INTEGER DEFAULT 0,
+    n_loops          INTEGER DEFAULT 0,
+    n_tool_err       INTEGER DEFAULT 0,
+    n_model_fail     INTEGER DEFAULT 0,
+    n_permission     INTEGER DEFAULT 0,
+    n_human_permission INTEGER DEFAULT 0,
+    duration_ms      INTEGER,
+    is_subagent      INTEGER DEFAULT 0,
+    restored         INTEGER DEFAULT 0,
+    first_seen_at    TEXT,
+    updated_at       TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_cli ON sessions(cli);
 CREATE INDEX IF NOT EXISTS idx_sessions_started ON sessions(started_at);
@@ -75,11 +104,38 @@ CREATE TABLE IF NOT EXISTS tasks (
     model_count      INTEGER DEFAULT 0,
     error_count      INTEGER DEFAULT 0,
     continuation_count INTEGER DEFAULT 0,
-    archived         INTEGER DEFAULT 0
+    archived         INTEGER DEFAULT 0,
+    -- 事件流源与八态状态机补齐的维度
+    run_id           TEXT,
+    turn_id          TEXT,
+    origin           TEXT,
+    project          TEXT,
+    model            TEXT,
+    provider         TEXT,
+    title            TEXT,
+    status_reason    TEXT,
+    source_status    TEXT,
+    error_detail     TEXT,
+    queued_at        TEXT,
+    loop_count       INTEGER DEFAULT 0,
+    num_turns        INTEGER DEFAULT 0,
+    is_subagent      INTEGER DEFAULT 0,
+    permission_mode  TEXT,
+    human_wait_ms    REAL,
+    tokens_before_compact INTEGER DEFAULT 0,
+    exit_code        INTEGER,
+    tool_error_count INTEGER DEFAULT 0,
+    model_error_count INTEGER DEFAULT 0,
+    cache_read_tokens INTEGER DEFAULT 0,
+    cache_write_tokens INTEGER DEFAULT 0,
+    outcome_summary  TEXT,
+    updated_at       TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_session ON tasks(session_key);
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_started ON tasks(started_at);
+CREATE INDEX IF NOT EXISTS idx_tasks_cli ON tasks(cli);
+CREATE INDEX IF NOT EXISTS idx_tasks_errtype ON tasks(error_type);
 
 CREATE TABLE IF NOT EXISTS tool_calls (
     call_id      TEXT PRIMARY KEY,
@@ -96,11 +152,32 @@ CREATE TABLE IF NOT EXISTS tool_calls (
     duration_ms  INTEGER,
     is_error     INTEGER DEFAULT 0,
     error_type   TEXT,
-    ts           TEXT
+    ts           TEXT,
+    -- 工具链深挖维度（重复调用识别 / 权限等待 / 输出体量）
+    finished_at  TEXT,
+    status       TEXT,
+    aborted      INTEGER DEFAULT 0,
+    input_bytes  INTEGER,
+    output_chars INTEGER,
+    output_bytes INTEGER,
+    err_text     TEXT,
+    repeat_seq   INTEGER,
+    repeat_count INTEGER DEFAULT 0,
+    repeat_key   TEXT,
+    related_to_outcome INTEGER DEFAULT 0,
+    cwd          TEXT,
+    shell_type   TEXT,
+    permission_source TEXT,
+    allowed      INTEGER,
+    human_wait_ms REAL,
+    is_mcp       INTEGER DEFAULT 0,
+    updated_at   TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_tool_task ON tool_calls(task_id);
 CREATE INDEX IF NOT EXISTS idx_tool_error ON tool_calls(is_error);
 CREATE INDEX IF NOT EXISTS idx_tool_name ON tool_calls(tool_name);
+CREATE INDEX IF NOT EXISTS idx_tool_repeat ON tool_calls(repeat_count);
+CREATE INDEX IF NOT EXISTS idx_tool_ts ON tool_calls(ts);
 
 CREATE TABLE IF NOT EXISTS model_calls (
     call_id       TEXT PRIMARY KEY,
@@ -120,10 +197,36 @@ CREATE TABLE IF NOT EXISTS model_calls (
     http_status   INTEGER,
     error_type    TEXT,
     api_calls     INTEGER DEFAULT 1,
-    estimated     INTEGER DEFAULT 0
+    estimated     INTEGER DEFAULT 0,
+    -- 重试链 / 缓存 / 端点归因（大模型调用分析维度）
+    finished_at   TEXT,
+    request_id    TEXT,
+    request_index INTEGER,
+    attempt       INTEGER,
+    max_attempts  INTEGER,
+    retryable     INTEGER,
+    will_retry    INTEGER,
+    error_kind    TEXT,
+    error_code    TEXT,
+    error_message TEXT,
+    error_chain   TEXT,
+    aborted       INTEGER DEFAULT 0,
+    empty_body    INTEGER DEFAULT 0,
+    truncated     INTEGER DEFAULT 0,
+    attribution   TEXT,
+    cache_read    INTEGER DEFAULT 0,
+    cache_write   INTEGER DEFAULT 0,
+    endpoint      TEXT,
+    remote        TEXT,
+    request_message_count INTEGER,
+    tool_schema_count INTEGER,
+    stop_reason   TEXT,
+    updated_at    TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_model_task ON model_calls(task_id);
 CREATE INDEX IF NOT EXISTS idx_model_name ON model_calls(model);
+CREATE INDEX IF NOT EXISTS idx_model_ts ON model_calls(ts);
+CREATE INDEX IF NOT EXISTS idx_model_status ON model_calls(http_status);
 
 CREATE TABLE IF NOT EXISTS issues (
     issue_id    TEXT PRIMARY KEY,
@@ -139,7 +242,16 @@ CREATE TABLE IF NOT EXISTS issues (
     repro       TEXT,
     suggestion  TEXT,
     priority    TEXT,
-    evidence_refs TEXT
+    evidence_refs TEXT,
+    -- 影响面与生命周期（问题闭环跟踪）
+    subtype     TEXT,
+    detail      TEXT,
+    affected_tasks TEXT,
+    affected_sessions TEXT,
+    affected_clis TEXT,
+    project     TEXT,
+    status      TEXT,
+    updated_at  TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_issues_category ON issues(category);
 CREATE INDEX IF NOT EXISTS idx_issues_priority ON issues(priority);
@@ -158,7 +270,14 @@ CREATE TABLE IF NOT EXISTS lessons (
     evidence    TEXT,
     confidence  REAL,
     status      TEXT,
-    created_at  TEXT
+    created_at  TEXT,
+    -- 经验沉淀扩展：作用域 / 正文 / 证据任务 / 来源指纹
+    scope       TEXT,
+    title       TEXT,
+    body        TEXT,
+    evidence_tasks TEXT,
+    source_digest TEXT,
+    updated_at  TEXT
 );
 
 CREATE TABLE IF NOT EXISTS reports (
@@ -170,7 +289,182 @@ CREATE TABLE IF NOT EXISTS reports (
     path         TEXT,
     summary_json TEXT
 );
+
+-- 异常 / 压缩 / 审批事件：任务失败堆栈与「上下文压缩」的证据链
+CREATE TABLE IF NOT EXISTS events (
+    event_key   TEXT PRIMARY KEY,
+    cli         TEXT,
+    session_key TEXT,
+    task_id     TEXT,
+    ts          TEXT,
+    level       TEXT,
+    type        TEXT,
+    turn_id     TEXT,
+    loop_id     TEXT,
+    request_id  TEXT,
+    call_ref    TEXT,
+    text        TEXT,
+    detail      TEXT,
+    updated_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_events_task ON events(task_id);
+CREATE INDEX IF NOT EXISTS idx_events_type ON events(type);
+CREATE INDEX IF NOT EXISTS idx_events_session ON events(session_key);
+
+-- 进程存活探针：区分「还在跑」与「进程已退但没写终态」
+CREATE TABLE IF NOT EXISTS runs (
+    run_id       TEXT PRIMARY KEY,
+    cli          TEXT,
+    pid          INTEGER,
+    ppid         INTEGER,
+    process_role TEXT,
+    cli_version  TEXT,
+    node_version TEXT,
+    platform     TEXT,
+    arch         TEXT,
+    cwd          TEXT,
+    project_id   TEXT,
+    argv         TEXT,
+    started_at   TEXT,
+    alive        INTEGER DEFAULT 0,
+    log_bytes    INTEGER,
+    updated_at   TEXT
+);
+
+-- 本机已安装 / 已加载模型（只读探针采集，不触发任何加载动作）
+CREATE TABLE IF NOT EXISTS models_installed (
+    model_key    TEXT PRIMARY KEY,
+    name         TEXT,
+    provider     TEXT,
+    size_bytes   INTEGER,
+    family       TEXT,
+    parameters   TEXT,
+    quantization TEXT,
+    ctx_len      INTEGER,
+    loaded       INTEGER DEFAULT 0,
+    keep_alive   TEXT,
+    processor    TEXT,
+    first_seen   TEXT,
+    last_seen    TEXT,
+    updated_at   TEXT
+);
+
+-- 用量与成本台账（按 cli × model × 任务类型聚合）
+CREATE TABLE IF NOT EXISTS model_usage (
+    usage_key   TEXT PRIMARY KEY,
+    cli         TEXT,
+    model       TEXT,
+    provider    TEXT,
+    task        TEXT,
+    source      TEXT,
+    calls       INTEGER DEFAULT 0,
+    in_tok      INTEGER DEFAULT 0,
+    out_tok     INTEGER DEFAULT 0,
+    cache_read  INTEGER DEFAULT 0,
+    cache_write INTEGER DEFAULT 0,
+    cost        REAL,
+    first_ts    TEXT,
+    last_ts     TEXT,
+    updated_at  TEXT
+);
 """
+
+# ── 列清单（唯一真源）───────────────────────────────────────────────────────
+# 建表 DDL 里写死类型与默认值，本清单负责另外两件事：
+#   1. `ensure_columns` 差量补列——老库就地升级到当前口径，不丢已有数据；
+#   2. `_known_columns` 过滤——适配器多给的键不会让整轮采集炸在 SQL 上。
+# 两者必须一致，tests/test_store_schema.py 逐表断言（漏一列就会红）。
+SCHEMA_COLUMNS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "ingest_state": ("source_ref", (
+        "source_ref", "cli", "fingerprint", "ingested_at", "records",
+    )),
+    "sessions": ("session_key", (
+        "session_key", "cli", "source_ref", "project", "cwd", "branch", "model",
+        "started_at", "ended_at", "status", "archived", "title", "message_count",
+        "tool_call_count", "api_call_count", "input_tokens", "output_tokens",
+        "cache_read_tokens", "reasoning_tokens", "cost_usd", "compression_count",
+        "data_completeness", "ingested_at",
+        # —— 事件流源（segments）补齐的维度 ——
+        "provider", "last_event_at", "session_id", "run_id", "permission_mode",
+        "cli_version", "ctx_len", "prompt_summary", "output_summary",
+        "tool_trace", "n_turns", "n_loops", "n_tool_err", "n_model_fail",
+        "n_permission", "n_human_permission", "duration_ms", "is_subagent",
+        "restored", "first_seen_at", "updated_at",
+    )),
+    "tasks": ("task_id", (
+        "task_id", "session_key", "cli", "seq", "instruction_digest",
+        "instruction_head", "started_at", "ended_at", "duration_ms", "status",
+        "error_type", "error_fingerprint", "needs_human", "input_tokens",
+        "output_tokens", "tool_count", "model_count", "error_count",
+        "continuation_count", "archived",
+        # —— 八态状态机与事件流补齐的维度 ——
+        "run_id", "turn_id", "origin", "project", "model", "provider", "title",
+        "status_reason", "source_status", "error_detail", "queued_at",
+        "loop_count", "num_turns", "is_subagent", "permission_mode",
+        "human_wait_ms", "tokens_before_compact", "exit_code",
+        "tool_error_count", "model_error_count", "cache_read_tokens",
+        "cache_write_tokens", "outcome_summary", "updated_at",
+    )),
+    "tool_calls": ("call_id", (
+        "call_id", "task_id", "session_key", "cli", "tool_name", "tool_kind",
+        "call_ref", "input_digest", "input_head", "output_digest", "exit_code",
+        "duration_ms", "is_error", "error_type", "ts",
+        # —— 工具浪费点与人工审批维度 ——
+        "finished_at", "status", "aborted", "input_bytes", "output_chars",
+        "output_bytes", "err_text", "repeat_seq", "repeat_count", "repeat_key",
+        "related_to_outcome", "cwd", "shell_type", "permission_source",
+        "allowed", "human_wait_ms", "is_mcp", "updated_at",
+    )),
+    "model_calls": ("call_id", (
+        "call_id", "task_id", "session_key", "cli", "provider", "model",
+        "endpoint_kind", "ts", "duration_ms", "input_tokens", "output_tokens",
+        "context_window", "max_output", "finish_reason", "http_status",
+        "error_type", "api_calls", "estimated",
+        # —— 重试 / 归因 / 缓存维度 ——
+        "finished_at", "request_id", "request_index", "attempt", "max_attempts",
+        "retryable", "will_retry", "error_kind", "error_code", "error_message",
+        "error_chain", "aborted", "empty_body", "truncated", "attribution",
+        "cache_read", "cache_write", "endpoint", "remote",
+        "request_message_count", "tool_schema_count", "stop_reason", "updated_at",
+    )),
+    "issues": ("fingerprint", (
+        "issue_id", "category", "severity", "fingerprint", "title", "cli",
+        "occurrences", "first_seen", "last_seen", "impact", "repro",
+        "suggestion", "priority", "evidence_refs",
+        "subtype", "detail", "affected_tasks", "affected_sessions",
+        "affected_clis", "project", "status", "updated_at",
+    )),
+    "lessons": ("lesson_id", (
+        "lesson_id", "kind", "pattern", "recommended_cli", "recommended_model",
+        "tools", "prompt_strategy", "isolation", "timeout", "gate", "evidence",
+        "confidence", "status", "created_at",
+        "scope", "title", "body", "evidence_tasks", "source_digest", "updated_at",
+    )),
+    "reports": ("report_id", (
+        "report_id", "kind", "generated_at", "window_start", "window_end",
+        "path", "summary_json",
+    )),
+    "events": ("event_key", (
+        "event_key", "cli", "session_key", "task_id", "ts", "level", "type",
+        "turn_id", "loop_id", "request_id", "call_ref", "text", "detail",
+        "updated_at",
+    )),
+    "runs": ("run_id", (
+        "run_id", "cli", "pid", "ppid", "process_role", "cli_version",
+        "node_version", "platform", "arch", "cwd", "project_id", "argv",
+        "started_at", "alive", "log_bytes", "updated_at",
+    )),
+    "models_installed": ("model_key", (
+        "model_key", "name", "provider", "size_bytes", "family", "parameters",
+        "quantization", "ctx_len", "loaded", "keep_alive", "processor",
+        "first_seen", "last_seen", "updated_at",
+    )),
+    "model_usage": ("usage_key", (
+        "usage_key", "cli", "model", "provider", "task", "source", "calls",
+        "in_tok", "out_tok", "cache_read", "cache_write", "cost", "first_ts",
+        "last_ts", "updated_at",
+    )),
+}
 
 
 def connect(db_path: Path | str | None = None) -> sqlite3.Connection:
@@ -184,13 +478,39 @@ def connect(db_path: Path | str | None = None) -> sqlite3.Connection:
     return conn
 
 
+def ensure_columns(conn: sqlite3.Connection) -> list[str]:
+    """差量补列：把已存在的表升级到 SCHEMA_COLUMNS，返回新增的 `表.列`。"""
+    added: list[str] = []
+    for table, (_pk, columns) in SCHEMA_COLUMNS.items():
+        have = {r["name"] for r in conn.execute(f'PRAGMA table_info("{table}")')}
+        if not have:
+            continue
+        for col in columns:
+            if col not in have:
+                conn.execute(f'ALTER TABLE "{table}" ADD COLUMN "{col}"')
+                added.append(f"{table}.{col}")
+    return added
+
+
 def init_db(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
+    ensure_columns(conn)
     conn.commit()
 
 
+def _known_columns(table: str, row: dict) -> list[str]:
+    """只写清单里登记过的列：适配器多给的键不会让整轮采集炸在 SQL 上。"""
+    spec = SCHEMA_COLUMNS.get(table)
+    if spec is None:
+        return list(row.keys())
+    known = set(spec[1])
+    return [c for c in row if c in known]
+
+
 def _upsert(conn: sqlite3.Connection, table: str, row: dict, pk: str = "rowid") -> None:
-    cols = list(row.keys())
+    cols = _known_columns(table, row)
+    if not cols:
+        return
     placeholders = ",".join("?" for _ in cols)
     collist = ",".join(cols)
     updates = ",".join(f"{c}=excluded.{c}" for c in cols if c != pk)
@@ -227,6 +547,22 @@ def insert_report(conn: sqlite3.Connection, row: dict) -> None:
     _upsert(conn, "reports", row, pk="report_id")
 
 
+def upsert_event(conn: sqlite3.Connection, row: dict) -> None:
+    _upsert(conn, "events", row, pk="event_key")
+
+
+def upsert(conn: sqlite3.Connection, table: str, row: dict) -> int:
+    """按登记的主键幂等写入任意表；主键缺失则跳过（返回写入行数）。"""
+    spec = SCHEMA_COLUMNS.get(table)
+    if spec is None:
+        raise KeyError(f"unknown table: {table}")
+    pk = spec[0]
+    if row.get(pk) in (None, ""):
+        return 0
+    _upsert(conn, table, row, pk=pk)
+    return 1
+
+
 def mark_ingested(conn: sqlite3.Connection, source_ref: str, cli: str,
                   fingerprint: str, records: int) -> None:
     conn.execute(
@@ -246,3 +582,20 @@ def fetch_all(conn: sqlite3.Connection, sql: str,
               params: Iterable[Any] = ()) -> list[dict]:
     cur = conn.execute(sql, tuple(params))
     return [dict(r) for r in cur.fetchall()]
+
+
+def fetch_one(conn: sqlite3.Connection, sql: str,
+              params: Iterable[Any] = ()) -> dict | None:
+    row = conn.execute(sql, tuple(params)).fetchone()
+    return dict(row) if row is not None else None
+
+
+def table_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    """各表行数（采集水位与看板自检用）。"""
+    out: dict[str, int] = {}
+    for table in SCHEMA_COLUMNS:
+        try:
+            out[table] = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        except sqlite3.Error:
+            out[table] = 0
+    return out
