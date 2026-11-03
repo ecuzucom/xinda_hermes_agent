@@ -7,7 +7,7 @@
     * flock 单实例、超时、审计 JSONL；不常驻、不重试、不自动合并/部署。
 
 用法
-    python3 host/agent_loop_tick.py --project-root /tools/workspace/inspect_robot_ws
+    python3 host/agent_loop_tick.py --project-root <repo-root>
     python3 host/agent_loop_tick.py --dry-run
 退出码: 0 = 无卡/跳过/成功/ dry-run；1 = Hermes 或 wrapper 失败；2 = 配置错误
 """

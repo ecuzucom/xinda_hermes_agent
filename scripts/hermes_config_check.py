@@ -215,8 +215,7 @@ def probe(cfg):
         return ["probe: 缺 model.base_url 或 model.default"]
     url = base_url + "/models"
     req = urllib.request.Request(url)
-    api_key = model.get("api_key")
-    if api_key:
+    if (api_key := model.get("api_key")):
         req.add_header("Authorization", f"Bearer {api_key}")
     try:
         with urllib.request.urlopen(req, timeout=8) as resp:

@@ -36,7 +36,7 @@ memory:
 
 terminal:
   backend: local
-  cwd: "/tools/workspace/inspect_robot_ws"
+  cwd: "/path/to/your/project"
   timeout: 300
 
 delegation:
