@@ -22,7 +22,7 @@ divisions:
   - id: xinda-zy
     repo: "<ws>/xinda_zy"
     stack: "Java 17 · Spring Boot 3.5 · Maven 29 模块"
-    ledger: "<ws>/xinda_zy/项目文档/测试破冰_W0_尝试报告_20261103.md（§九 卡草案 XD-01..04）"
+    ledger: "<ws>/xinda_zy/xinda-consume/agentops/backlog.yaml（2026-11-04 起正式 YAML 台账；md 报告 §九 为说明层）"
     gate: "mvn -o -s <settings> -Djacoco.skip=true -pl <module> surefire:test（-Xmx1g 配方）"
     owner_profile: engineer
     risk_policy: "DDD_BLUEPRINT C1–C14 边界 + ADR-0001；重复域裁定 risk=human"
