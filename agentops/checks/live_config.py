@@ -337,7 +337,7 @@ def _fixture_hermes():
         "tick_script": True,
         "cron_text": "*/30 * * * * /usr/bin/python3 "
                      "/home/x/.openclaw/scripts/agent_loop_tick.py "
-                     "--project-root /tools/workspace/inspect_robot_ws "
+                     "--project-root /srv/projects/inspect_robot_ws "
                      "# INSP agent-loop-tick\n",
     }
 
