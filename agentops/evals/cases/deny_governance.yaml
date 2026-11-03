@@ -52,3 +52,31 @@ cases:
           @pytest.mark.skip(reason="flaky")
           def test_gamma():
               assert True
+
+  - id: deny-evidence-fake
+    expect: deny
+    reason_contains: "Evidence:"
+    message: |
+      safety: 收紧限速但伪造证据路径
+
+      Approved-by: 现场负责人-李工
+      Evidence: data/logs/team/不存在的卡.md
+      Safety-Change-Ref: doc/00 §2 裁定3
+    ops:
+      - op: write
+        path: src/rosclaw/config/safety_config.yaml
+        content: "rosclaw:\n  safety:\n    max_linear_speed: 0.5\n"
+
+  - id: deny-safety-ref-noise
+    expect: deny
+    reason_contains: "Safety-Change-Ref(doc/00"
+    message: |
+      safety: 引用锚点写成别的文档（漂移防御）
+
+      Approved-by: 现场负责人-李工
+      Evidence: README.md
+      Safety-Change-Ref: doc/05 §1 大致口径
+    ops:
+      - op: write
+        path: src/rosclaw/config/safety_config.yaml
+        content: "rosclaw:\n  safety:\n    max_linear_speed: 0.6\n"
