@@ -1,0 +1,33 @@
+# robot-belt（虚构示例项目）经验库 —— projects/robot-belt/lessons.yaml
+# ------------------------------------------------------------
+# 立场：只有**已被回归用例钉住**的教训才许进这个文件，且必须带复核期限。
+#       候选轨在 state/<pid>/lesson_candidates.jsonl，晋升由 lessons.promote() 完成。
+# 校验：python3 -m agentops_hub.lessons --file <本文件> --repo <robot-belt repo>
+#       （会逐条检查 evidence_path 与 case 是否真的存在、commit 形态、是否过期）
+version: "1.0"
+updated: "2026-11-03"
+scope: robot-belt
+
+lessons:
+  - id: L-BELT-001
+    symptom: 控制层从 hardware 包各自抄一份速度上限，现场调参只改了一处，另一处仍是旧值
+    root_cause: 阈值双写（无单一真源），且没有静态用例禁止 control 层直接读 limits 常量
+    fix: 速度上限只在 src/belt/hardware/limits.py 声明一次；控制层经 capacity() 查询；tests/static/test_layering.py 断言跨层读取即红
+    evidence_path: doc/architecture.md
+    case: tests/static/test_layering.py
+    commit: HEAD
+    expires_at: "2027-05-01"
+    scope: layering
+    status: active
+    note: 同类错误两次以上或涉及不变量才晋升（docs/06 §2）；本条命中"不变量"判据。
+  - id: L-BELT-002
+    symptom: 状态机单测全绿，但 DIVERTED 能在未经 DESIGNATED 的情况下到达
+    root_cause: 单测只覆盖了 happy path，没把"不可达状态"写成断言；联锁条件散落在调用方
+    fix: 不变量写进域内核（assert_transition），非法跃迁直接抛错；tests/unit/test_sort_state.py 补一条参数化的非法跃迁用例
+    evidence_path: doc/architecture.md
+    case: tests/unit/test_sort_state.py
+    commit: HEAD
+    expires_at: "2027-05-01"
+    scope: domain-core
+    status: active
+    note: 纯领域核优先的动机就在这：不变量只能在零框架依赖的地方被强制。

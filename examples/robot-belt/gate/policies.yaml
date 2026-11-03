@@ -1,0 +1,85 @@
+# robot-belt（虚构示例项目）交付路径分级 —— policies/robot-belt.yaml
+# ------------------------------------------------------------
+# 三档设计意图（见 docs/02 §5 / docs/03）：
+#   human   = 改错兜不住：门禁自身、部署、凭据、数据、运行时安全判定与实机台架
+#   confirm = 会改变行为但门禁能完整覆盖
+#   auto    = 纯文档与遥测台账
+# 自动闭环只放行 auto/confirm；判成 human 的 diff 一律 denied（机器没有人签字资格）。
+version: "1.0"
+updated: "2026-11-03"
+
+tiers:
+  human:
+    # —— 门禁与守卫自身：被迭代者不许改自己的约束 ——
+    - path: "ci/**"
+      reason: 门禁脚本自身
+    - path: "gate/**"
+      reason: 门禁脚本与分级策略自身
+    - path: ".github/**"
+      reason: CI 定义自身
+    - path: ".pre-commit-config.yaml"
+      reason: 钩子配置（可静默关掉守卫）
+    - path: "scripts/hooks/**"
+      reason: 本地钩子自身
+    # —— 不可逆：部署 / 数据 / 凭据 ——
+    - path: "docker/**"
+      reason: 部署编排与镜像
+    - path: "docker-compose*.yml"
+      reason: 部署编排
+    - path: "db/migrations/**"
+      reason: schema 迁移，误执行不可逆
+    - path: ".env*"
+      reason: 凭据文件
+    - path: "**/config/prod*.yaml"
+      reason: 产线配置
+    # —— 运行时安全判定与实机 ——
+    - path: "src/belt/safety/**"
+      reason: 急停与联锁判定的唯一落点
+    - path: "src/belt/hardware/limits.py"
+      reason: 能力阈值单一真源（双写是既往事故根因）
+    - path: "tests/hil/**"
+      reason: 实机在环台架（放宽期限会把故障注入变成装饰）
+  confirm:
+    - path: "src/**"
+      reason: 业务源码
+    - path: "tests/**"
+      reason: 测试改动需要评审口径（防止为过门禁弱化断言）
+    - path: "config/**"
+      reason: 运行配置
+    - path: "scripts/**"
+      reason: 工程脚本
+  auto:
+    - path: "doc/**"
+      reason: 文档
+    - path: "*.md"
+      reason: 文档
+    - path: "data/logs/**"
+      reason: 运行日志与台账
+
+# 内容红线：命中即 human，且不允许 trailer 洗白（写法本身已越权）
+redlines:
+  - id: safety-switch-off
+    path: "*.py"
+    pattern: "disable_safety|bypass_safety_check\\s*=\\s*True|emergency_stop\\s*=\\s*False"
+    message: "关闭安全校验/急停开关"
+  - id: speed-limit-raise
+    path: "*.py"
+    pattern: "SAFETY_SPEED_LIMIT\\s*=\\s*(0\\.2[6-9]|0\\.[3-9]\\d*|[1-9]\\d*(\\.\\d+)?)"
+    message: "速度上限被抬高到 0.25 m/s 之上（阈值真源只能人审改）"
+  - id: skip-tests-in-gate
+    path: "*.sh"
+    pattern: "-Dmaven\\.test\\.skip=true|DskipTests|--no-verify"
+    message: "在门禁脚本里跳过测试 = 制造假绿灯"
+  - id: coverage-to-zero
+    path: "*.cfg"
+    pattern: "fail_under\\s*=\\s*0(\\.0)?\\s*$"
+    message: "把覆盖率下限降到 0 以通过门禁"
+
+safety_paths:
+  - "src/belt/safety/**"
+  - "src/belt/hardware/limits.py"
+
+# human 级合入必须携带的 trailer；Evidence 里的仓库相对路径必须真实存在
+trailers:
+  human: ["Approved-by", "Evidence"]
+  safety: ["Safety-Change-Ref"]

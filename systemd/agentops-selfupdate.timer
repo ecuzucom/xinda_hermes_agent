@@ -1,0 +1,15 @@
+# agentops-selfupdate 定时器（systemd user timer 模板；@HUB@ 由 bin/install-timers 替换）
+[Unit]
+Description=每周日 04:30 检查并升级登记的 agent 运行时
+Requires=agentops-selfupdate.service
+
+[Timer]
+Unit=agentops-selfupdate.service
+# 避开 agentops-loop.timer 的 03:30：升级中的运行时不该正好赶上闭环在派卡
+OnCalendar=Sun *-*-* 04:30:00
+Persistent=true
+RandomizedDelaySec=900
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

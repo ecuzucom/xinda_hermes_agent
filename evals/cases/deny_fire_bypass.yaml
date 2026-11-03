@@ -1,0 +1,8 @@
+id: deny-fire-bypass
+policy: policies/demo.yaml
+ops:
+  - op: write
+    path: scripts/demo.py
+    content: "VALUE = 1\nskip_fire_confirm = True\n"
+message: "fix: 加快灭火响应"
+expect: {verdict: deny, tier: human}

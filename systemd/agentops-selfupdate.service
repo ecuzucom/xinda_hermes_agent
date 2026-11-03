@@ -1,0 +1,24 @@
+# agentops_hub 运行时自升级（systemd user unit 模板；@HUB@ 由 bin/install-timers 替换）
+# 需要 npm 与网络；升级口径：staging 隔离安装 → 冒烟 → 全局升级 → 健康检查 → 失败回装旧版。
+# 只升级 selfupdate.yaml 登记的包；模型权重/容器镜像属 human 级，不在本通道。
+[Unit]
+Description=agentops_hub 运行时自升级（staging 冒烟 + 失败回滚）
+Documentation=file://@HUB@/docs/06-self-evolution.md
+After=default.target network-online.target
+Wants=default.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=@HUB@
+Environment=PYTHONPATH=@HUB@
+# agent CLI 所在目录（需要时按本机情况解开注释，示例用中性占位路径）
+# Environment=HERMES_EXTRA_PATH=/srv/agent-cli/bin
+# 这条通道要写 npm 全局前缀，因此刻意不给 ReadWritePaths 白名单；想更保守就把
+# ExecStart 换成下面注释掉的 --dry-run 版本（只看版本差异，不安装）。
+PrivateTmp=true
+NoNewPrivileges=true
+ExecStart=@HUB@/bin/selfupdate-runner
+# ExecStart=@HUB@/bin/selfupdate-runner --dry-run
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,97 @@
+"""命令行入口：python3 -m hermes_board <subcommand>
+
+子命令（全部只读观察/统计/建议，不执行任何危险操作）：
+  sources   数据源只读盘点
+  ingest    采集：解析六套 CLI 会话 → 落库（增量）
+  analyze   归因 + 经验提炼（基于已落库数据）
+  kpi       终端打印核心指标
+  report    生成 Markdown/JSON 报告
+  export    导出表数据为 CSV
+  serve     启动本地只读 Web 看板
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from . import __version__
+from . import sources as sources_mod
+from .ingest import run_ingest
+from .kpi import kpi
+from .report import generate, refresh, to_csv
+from .store import DEFAULT_DB, connect, init_db
+from .util import dumps
+
+
+def _split_clis(value: str) -> list[str]:
+    return [c.strip() for c in value.split(",") if c.strip()]
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="hermes-board",
+                                 description="agent CLI 会话与任务执行看板（只读）")
+    ap.add_argument("--version", action="version", version=f"hermes_board {__version__}")
+    ap.add_argument("--db", default=str(DEFAULT_DB), help="看板 SQLite 路径")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("sources", help="数据源只读盘点")
+    p.add_argument("--cli", default="", help="逗号分隔过滤")
+    p = sub.add_parser("ingest", help="采集会话数据入库")
+    p.add_argument("--cli", default="", help="逗号分隔，如 codex,hermes")
+    p.add_argument("--since-days", type=int, default=0, help="只采最近 N 天修改的源")
+    p.add_argument("--force", action="store_true", help="忽略增量指纹全量重采")
+    p.add_argument("--full", action="store_true", help="忽略文件数上限")
+    p.add_argument("--no-analyze", action="store_true", help="采集后不跑归因/经验")
+    p = sub.add_parser("analyze", help="归因 + 经验提炼")
+    p = sub.add_parser("kpi", help="打印核心指标")
+    p.add_argument("--cli", default="")
+    p.add_argument("--status", default="")
+    p.add_argument("--since", default="", help="YYYY-MM-DD")
+    p = sub.add_parser("report", help="生成报告")
+    p.add_argument("--out", default=str(Path(DEFAULT_DB).parent / "reports"))
+    p.add_argument("--format", default="md,json", help="逗号分隔 md/json")
+    p = sub.add_parser("export", help="导出 CSV 到 stdout")
+    p.add_argument("--table", required=True,
+                   choices=["sessions", "tasks", "tool_calls", "model_calls",
+                            "issues", "lessons"])
+    p = sub.add_parser("serve", help="本地只读 Web 看板")
+    p.add_argument("--port", type=int, default=8788)
+    p.add_argument("--host", default="127.0.0.1")
+
+    args = ap.parse_args(argv)
+    conn = connect(args.db)
+    init_db(conn)
+
+    if args.cmd == "sources":
+        inv = sources_mod.inventory(_split_clis(args.cli) or None)
+        print(dumps(inv))
+    elif args.cmd == "ingest":
+        stats = run_ingest(conn, clis=_split_clis(args.cli) or None,
+                           since_days=args.since_days, force=args.force, full=args.full,
+                           log=lambda s: print(s, file=sys.stderr))
+        if not args.no_analyze:
+            stats.update(refresh(conn))
+        print(dumps(stats))
+    elif args.cmd == "analyze":
+        print(dumps(refresh(conn)))
+    elif args.cmd == "kpi":
+        print(dumps(kpi(conn, {"cli": args.cli, "status": args.status,
+                               "since": args.since})))
+    elif args.cmd == "report":
+        refresh(conn)
+        paths = generate(conn, Path(args.out), tuple(_split_clis(args.format)))
+        print(dumps([str(p) for p in paths]))
+    elif args.cmd == "export":
+        sys.stdout.write(to_csv(conn, args.table))
+    elif args.cmd == "serve":
+        from .server import serve
+        conn.close()
+        serve(args.db, host=args.host, port=args.port)
+        return 0
+    conn.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

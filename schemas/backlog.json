@@ -1,0 +1,57 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": ["version", "tasks"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {"type": "string"},
+    "updated": {"type": "string"},
+    "project": {"type": "string"},
+    "tasks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "objective", "status", "risk_level", "owner",
+                     "approval", "priority", "depends_on", "inputs",
+                     "constraints", "acceptance", "evidence", "allowed_paths"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {"type": "string", "pattern": "^T-[A-Za-z0-9_-]+$"},
+          "objective": {"type": "string", "minLength": 8},
+          "status": {"enum": ["backlog", "planned", "in_progress", "review", "done", "blocked"]},
+          "risk_level": {"enum": ["auto", "confirm", "human"]},
+          "owner": {"type": "string"},
+          "approval": {"type": "string"},
+          "priority": {"type": "integer", "minimum": 0, "maximum": 9},
+          "depends_on": {"type": "array", "items": {"type": "string"}},
+          "skill": {"type": "string"},
+          "lane": {
+            "enum": ["local", "complex"],
+            "description": "派发档位：缺省 local 走项目 agent_cmd（本地 9B，只允许小改/只读）；complex 走 complex_agent_cmd 外派 Qoder-CN CLI（R1 的 >50 文件批量操作必须显式标这个）"
+          },
+          "origin": {"type": "string"},
+          "inputs": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+          "constraints": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+          "acceptance": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+          "evidence": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+          "allowed_paths": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+          "script": {
+            "type": "array",
+            "description": "dry-run 假执行器的确定性操作序列（write/delete），真执行时忽略",
+            "items": {
+              "type": "object",
+              "required": ["op", "path"],
+              "additionalProperties": false,
+              "properties": {
+                "op": {"enum": ["write", "delete"]},
+                "path": {"type": "string"},
+                "content": {"type": "string"}
+              }
+            }
+          },
+          "note": {"type": "string"}
+        }
+      }
+    }
+  }
+}

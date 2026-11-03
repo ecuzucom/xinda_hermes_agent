@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# 每日自迭代入口（systemd agentops-loop.service 调用）
+# 额外参数原样透传，如: bin/loop-runner --dry-run --no-llm
+set -euo pipefail
+HUB="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export AGENTOPS_HUB="$HUB"
+# systemd/cron 环境没有交互 shell 的 PATH：agent CLI(node) 与 python 解释器所在目录在此补齐。
+# 按本机实际路径覆盖，例如: export HERMES_EXTRA_PATH="$HOME/.nvm/versions/node/v24.22.1/bin"
+export PATH="${HERMES_EXTRA_PATH:+$HERMES_EXTRA_PATH:}$PATH"
+cd "$HUB"
+exec "${HERMES_PYTHON:-python3}" -m agentops_hub.loop --all --max-cards 2 "$@"

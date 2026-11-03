@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# 安装并启用 systemd user 定时器（每日迭代 03:30 / 每周自升级周日 04:30）。
+#
+# systemd/agentops-*.{service,timer} 是**模板**：里面的 @HUB@ 在本机替换成本仓绝对
+# 路径后再写进 ~/.config/systemd/user/。真实主机路径因此只存在于你机器上，
+# 不进仓库（scripts/check_privacy.py 会把 /home/... 这类形态判为私有信息）。
+#
+# 卸载: systemctl --user disable --now agentops-loop.timer agentops-selfupdate.timer
+#       rm ~/.config/systemd/user/agentops-*.{service,timer} && systemctl --user daemon-reload
+# 非 systemd 机器（容器/macOS）：直接给 bin/loop-runner 挂 cron，例如
+#       30 3 * * * <HUB>/bin/loop-runner >> <HUB>/state/cron.log 2>&1
+set -euo pipefail
+HUB="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+if ! command -v systemctl >/dev/null 2>&1; then
+  echo "本机没有 systemctl（容器/macOS 常见）。改用 cron，见 bin/loop-runner 顶部说明。" >&2
+  exit 1
+fi
+
+DEST="$HOME/.config/systemd/user"
+mkdir -p "$DEST"
+
+# @HUB@ 替换交给 python：路径里出现 & | 等 sed 特殊字符时不会炸
+python3 - "$HUB" "$DEST" "$HUB"/systemd/agentops-*.service "$HUB"/systemd/agentops-*.timer <<'PY'
+import os, sys
+hub, dest, sources = sys.argv[1], sys.argv[2], sys.argv[3:]
+if not sources:
+    sys.exit("systemd/ 目录里没有找到 agentops-*.service / *.timer 模板")
+for src in sources:
+    with open(src, encoding="utf-8") as fh:
+        text = fh.read()
+    if "@HUB@" not in text:
+        print(f"WARN  {os.path.basename(src)} 里没有 @HUB@ 占位，可能漏了 WorkingDirectory")
+    out = os.path.join(dest, os.path.basename(src))
+    with open(out, "w", encoding="utf-8") as fh:
+        fh.write(text.replace("@HUB@", hub))
+    print(f"INSTALLED {out}")
+PY
+
+systemctl --user daemon-reload
+systemctl --user enable --now agentops-loop.timer agentops-selfupdate.timer
+systemctl --user list-timers 'agentops-*' --no-pager
+echo "下一步：journalctl --user -u agentops-loop.service -n 50 --no-pager 看首轮输出"

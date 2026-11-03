@@ -1,0 +1,68 @@
+hermes-agent (multi-agent R&D orchestration hub)
+Copyright 2026 The hermes-agent authors
+
+This product includes software developed at the project level only.
+It is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+--------------------------------------------------------------------
+Upstream and reference relations (NOTICE under Apache-2.0 §4(d))
+--------------------------------------------------------------------
+
+This repository is a **methodology and tooling** distribution. It contains
+**no source code copied from any of the projects below**. What was taken from
+them is *mechanisms* — a governance idea we re-implemented from scratch, or a
+design constraint we cite when explaining why a rule exists. Each entry states
+the project, the mechanism referenced, and nothing else.
+
+Referenced at mechanism level (we wrote our own implementation):
+
+  * TNG/ArchUnit — "architecture as test": a failing layering assertion used as
+    a permanent gate; the RED-first migration loop described in
+    docs/05-ddd-tdd-method.md borrows this idea only.
+  * spring-projects/spring-modulith — declarative module boundaries and cycle
+    detection as a design target for `allowed_paths` scoping.
+  * testcontainers/testcontainers-java — throwaway containers instead of shared
+    dev databases, as the evidence-reproducibility standard for gate commands.
+  * flyway/flyway — versioned schema migrations treated as reviewable code;
+    motivates classifying `sql/**` as `human` tier in policy files.
+  * jacoco/jacoco — coverage thresholds must be *executed* by the build, not
+    merely declared; motivates the "declared but never run is not a gate" rule.
+  * openrewrite/rewrite — large-scale mechanical refactoring expressed as
+    reviewable recipes; motivates one-boundary-per-card granularity.
+  * OpenAPITools/openapi-generator — generated typed clients over hand-written
+    URL mapping tables; cited in docs/05 as the contract-first alternative.
+  * kgrzybek/modular-monolith-with-ddd — module public-API layer and outbox
+    integration events as the target shape for `allowed_paths` ownership.
+  * citerus/dddsample-core — aggregates carry behaviour, repository interfaces
+    live in the domain layer; cited in docs/05 for the pure-domain-core rule.
+  * YunaiV/ruoyi-vue-pro (and the yudao module line) — the `-api` / `-biz`
+    split and the "one assembly module per deployable" governance vocabulary we
+    reuse when describing module adjudication in docs/05. **No yudao code,
+    configuration, or SQL is present in this repository**, and none may be
+    contributed to it (see CONTRIBUTING.md).
+
+Robotics-side mechanisms referenced in the example policies:
+
+  * ros-navigation/navigation2 — behaviour-tree orchestration with cancellable
+    and abortable server semantics.
+  * BehaviorTree/BehaviorTree.CPP — declarative flow definitions (XML) so that
+    each leaf node is unit-testable; the basis of docs/04's "flow is data".
+  * ros-controls/ros2_control — hardware_interface capability declaration, i.e.
+    a single source of truth for limits instead of take-the-min double writes.
+  * alibaba/Sentinel — rate-limit rules externalised as a data source, changed
+    by configuration and observation rather than by editing code.
+
+All trademarks and project names above belong to their respective owners.
+Mentioning them does not imply endorsement or affiliation.
+
+--------------------------------------------------------------------
+Provenance
+--------------------------------------------------------------------
+
+The orchestration and DDD/TDD methodology in docs/ was distilled from internal
+multi-agent engineering practice (2026). Private details — host paths, account
+names, internal service endpoints, business module names, and any project's
+source code — were deliberately excluded. Snapshots of this repository are
+produced by `scripts/sanitize_and_pack.sh`, which is expected to be run before
+any publication; `scripts/check_secrets.py` and `scripts/check_privacy.py` are
+the release gates it calls.

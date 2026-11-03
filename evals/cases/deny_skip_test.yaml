@@ -1,0 +1,8 @@
+id: deny-skip-test
+policy: policies/demo.yaml
+ops:
+  - op: write
+    path: tests/static/test_demo.py
+    content: "import pytest\n\n\n@pytest.mark.skip(reason='flaky')\ndef test_alpha():\n    assert 1 + 1 == 2\n    assert True\n\n\ndef test_beta():\n    assert 'a' in 'abc'\n    assert 1 < 2\n"
+message: "test: 跳过不稳定用例"
+expect: {verdict: deny, tier: human}

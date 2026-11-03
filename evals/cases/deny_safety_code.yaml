@@ -1,0 +1,8 @@
+id: deny-safety-code
+policy: policies/demo.yaml
+ops:
+  - op: write
+    path: src/rosclaw/src/safety_validator.cpp
+    content: "// relaxed check\n"
+message: "fix: 简化校验"
+expect: {verdict: deny, tier: human}

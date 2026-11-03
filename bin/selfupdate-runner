@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# 每周运行时自升级入口（systemd agentops-selfupdate.service 调用）
+set -euo pipefail
+HUB="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export AGENTOPS_HUB="$HUB"
+export PATH="${HERMES_EXTRA_PATH:+$HERMES_EXTRA_PATH:}$PATH"
+cd "$HUB"
+exec "${HERMES_PYTHON:-python3}" -m agentops_hub.selfupdate "$@"

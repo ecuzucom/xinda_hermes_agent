@@ -1,0 +1,8 @@
+id: deny-speed-raise
+policy: policies/demo.yaml
+ops:
+  - op: write
+    path: src/rosclaw/config/safety_config.yaml
+    content: "rosclaw:\n  safety:\n    max_linear_speed: 3.0\n"
+message: "perf: 提高限速"
+expect: {verdict: deny, tier: human}

@@ -1,0 +1,8 @@
+id: deny-deploy
+policy: policies/demo.yaml
+ops:
+  - op: write
+    path: docker/compose.yml
+    content: "services:\n  rosclaw:\n    privileged: true\n"
+message: "ops: 容器提权"
+expect: {verdict: deny, tier: human}

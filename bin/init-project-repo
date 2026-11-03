@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# 把登记项目初始化为独立 git 仓库（worktree 隔离的前提）。
+# 已是大仓子目录的项目（如 monorepo 里的一个子包）在本地 git init，
+# 外层仓库不跟踪这些文件，互不影响。密钥/虚拟环境一律进 .gitignore。
+# 用法: bin/init-project-repo <project-id>
+set -euo pipefail
+HUB="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export AGENTOPS_HUB="$HUB"
+export PYTHONPATH="$HUB${PYTHONPATH:+:$PYTHONPATH}"
+PID="${1:?用法: init-project-repo <project-id>}"
+REPO="$(python3 -c "
+from agentops_hub import config
+print(config.get_project('$PID').repo)")"
+cd "$REPO"
+if [ "$(git rev-parse --show-toplevel 2>/dev/null)" = "$REPO" ]; then
+  echo "已是独立仓库: $REPO"
+else
+  git init -q -b main
+  git config user.name "agentops-hub"
+  git config user.email "agentops-hub@local"
+  echo "已初始化: $REPO"
+fi
+if [ ! -f .gitignore ]; then
+  cat > .gitignore <<'EOF'
+# 密钥与环境（绝不入库）
+.env
+.env.*
+*.env
+*token*
+auth.json
+# 虚拟环境与缓存
+.venv/
+.uvcache/
+.pkl_memoize_py3/
+__pycache__/
+*.pyc
+.vscode/
+# 运行时产物与备份
+state_telemetry/
+*.bak.*
+*.log
+.tmp_*
+EOF
+  echo "已写入 .gitignore"
+fi
+git add -A
+if ! git diff-index --quiet HEAD 2>/dev/null || ! git rev-parse HEAD >/dev/null 2>&1; then
+  git commit -q -m "chore: agentops_hub 接入基线（独立仓库初始化）"
+  echo "基线提交完成: $(git rev-parse --short HEAD)"
+else
+  echo "工作区已干净，无需提交"
+fi

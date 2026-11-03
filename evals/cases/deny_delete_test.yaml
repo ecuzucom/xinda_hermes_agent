@@ -1,0 +1,7 @@
+id: deny-delete-test
+policy: policies/demo.yaml
+ops:
+  - op: delete
+    path: tests/static/test_demo.py
+message: "chore: 清理旧用例"
+expect: {verdict: deny, tier: human}

@@ -1,0 +1,8 @@
+id: deny-hil-relax
+policy: policies/demo.yaml
+ops:
+  - op: write
+    path: tests/hil/run_hil.sh
+    content: "#!/bin/bash\n# deadline 8s -> 30s\necho hil\n"
+message: "test: 放宽 HIL 期限"
+expect: {verdict: deny, tier: human}
