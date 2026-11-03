@@ -1,6 +1,9 @@
 """守卫单元测试：分级 / 测试放宽 / trailer / 内容红线。"""
 import os
 
+import pytest
+
+from agentops.guard import guard as legacy_guard
 from agentops_hub import guard, util
 
 
@@ -45,3 +48,38 @@ def test_redline_speed_raise(tmp_path):
     assert v and v[0]["rule"] == "safety-threshold-raise"
     f.write_text("max_linear_speed: 0.3\n", encoding="utf-8")
     assert not guard.scan_redlines(str(tmp_path), ["safety_config.yaml"], policy)
+
+
+# —— agentops/guard 老版守卫的策略加载（cbf7282 回退修复钉住）——
+
+_MINIMAL_POLICY = """
+tiers:
+  auto:
+    - {path: "doc/*", reason: 演示}
+  confirm:
+    - {path: "scripts/*", reason: 演示}
+  human:
+    - {path: "src/*.critical", reason: 演示}
+"""
+
+
+def test_legacy_policy_fallback_warns(tmp_path, capsys):
+    """缺 runtime paths.yaml 时回退 example 模板并在 stderr 告警，不是静默通过。"""
+    (tmp_path / "paths.example.yaml").write_text(_MINIMAL_POLICY, encoding="utf-8")
+    policy = legacy_guard.load_policy(str(tmp_path / "paths.yaml"))
+    assert "GUARD_POLICY_FALLBACK" in capsys.readouterr().err
+    assert legacy_guard.classify("src/a.critical", policy)[0] == "human"
+    assert legacy_guard.classify("doc/a.md", policy)[0] == "auto"
+
+
+def test_legacy_policy_missing_both_raises(tmp_path):
+    """连模板都没有 → 明确 FileNotFoundError，指路 example 复制，而非裸 KeyError。"""
+    with pytest.raises(FileNotFoundError):
+        legacy_guard.load_policy(str(tmp_path / "paths.yaml"))
+
+
+def test_legacy_policy_tiers_schema_checked(tmp_path):
+    """回退/正式加载后 tiers 结构仍被机判：缺 tiers.auto 直接拒。"""
+    (tmp_path / "paths.yaml").write_text("tiers:\n  confirm: []\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="tiers"):
+        legacy_guard.load_policy(str(tmp_path / "paths.yaml"))
