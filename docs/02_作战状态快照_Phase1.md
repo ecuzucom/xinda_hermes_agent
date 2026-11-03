@@ -15,4 +15,11 @@
 
 ## 教训收编
 
-已迁移至 `03_自我学习日志.md`（HC-01..06，其中 HC-01/02 已钉住，04/05/06 待用例化）。原 L-CAND-1/2 即 HC-01/02。
+已迁移至 `03_自我学习日志.md`（HC-01..06，其中 HC-01/02/03 已钉住，04/05/06 待用例化）。原 L-CAND-1/2 即 HC-01/02。
+
+## Phase 1 收口（2026-11-04 凌晨）
+
+- 三线台账全部升格为 YAML 真源：inspect 18 卡 / xinda `xinda-consume/agentops/backlog.yaml` 4 卡（新建并 BACKLOG_OK）/ yiye 5 卡（新增 YY-01.5 @OperateLog 杠杆卡，commit `cf736a93c2`）。
+- YY-01 实验 worktree 已回收（X1 一行修复证据存 `agentops/runs/YY-01/X1_one_line_fix.diff`）。
+- 四条 hermes cron 提示词已同步台账现实（confirm 无锚点不执行 / HC-06 add -f / staged_load 前置 / 周报走 agentops_hub 管道）。
+- **Phase 1 自主可完成项清零**；下一步全部卡在人类闸门：批准 AG-18（纯增测试）、AG-15/16（安全面）、收编三仓库他人 WIP、复核 yiye 脏索引。
