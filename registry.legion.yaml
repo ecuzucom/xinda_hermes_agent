@@ -20,7 +20,7 @@ divisions:
       - "他人 staged .gitignore 的 test/ 规则会静默吞包内测试（HC-06）"
 
   - id: xinda-zy
-    repo: "<ws>/xinda_zy"
+    repo: "<ws>/xinda_zy/xinda-consume（后端 xinda-psts-pro 仓；前端 <ws>/xinda_zy/xinda-psts-app 独立仓，2026-11-04 用户确认双子项目各自有仓）"
     stack: "Java 17 · Spring Boot 3.5 · Maven 29 模块"
     ledger: "<ws>/xinda_zy/xinda-consume/agentops/backlog.yaml（2026-11-04 起正式 YAML 台账；md 报告 §九 为说明层）"
     gate: "mvn -o -s <settings> -Djacoco.skip=true -pl <module> surefire:test（-Xmx1g 配方）"
