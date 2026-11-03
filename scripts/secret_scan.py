@@ -13,7 +13,8 @@ PATTERNS = [
     (re.compile(r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"), "JWT"),
     (re.compile(r"Bearer\s+[A-Za-z0-9._-]{32,}"), "Bearer 长令牌"),
 ]
-SKIP = re.compile(r"secret_scan\.py$|\.git/")
+SKIP = re.compile(r"secret_scan\.py$|\.git/|__pycache__/|\.pyc$")
+ALLOW_MARKER = "secret-scan:allow"
 
 def main(root: str) -> int:
     hits = []
@@ -29,6 +30,9 @@ def main(root: str) -> int:
         for pat, label in PATTERNS:
             for m in pat.finditer(text):
                 line = text.count("\n", 0, m.start()) + 1
+                line_text = text.splitlines()[line - 1] if line <= len(text.splitlines()) else ""
+                if ALLOW_MARKER in line_text:
+                    continue
                 hits.append(f"{p}:{line} [{label}] {m.group(0)[:8]}…")
     if hits:
         print("SECRET_SCAN_FAIL")

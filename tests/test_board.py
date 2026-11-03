@@ -56,7 +56,7 @@ def _codex_fixture(path: Path) -> None:
 def _qoder_fixture(path: Path) -> None:
     rows = [
         {"role": "user", "message": {"content": [{"type": "text", "text": "分析会话日志"}]}},
-        {"role": "assistant", "message": {"content": "好的，key=sk-abcdefghijklmnop 会被脱敏"}},
+        {"role": "assistant", "message": {"content": "好的，key=sk-abcdefghijklmnop 会被脱敏"}},  # secret-scan:allow 合成夹具，脱敏路径自检用
     ]
     path.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
 
