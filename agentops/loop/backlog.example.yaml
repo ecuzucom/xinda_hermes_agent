@@ -1,0 +1,425 @@
+# Agent 自治迭代任务卡（L2：分支 + 门禁 + 人工合并）
+# ------------------------------------------------------------
+# 定位: 把"下一步该做什么"从会议纪要变成机器可读的队列。每张卡复用
+#       config/agents/team.yaml 的交接五字段（objective/inputs/constraints/
+#       acceptance/evidence）+ 风险/审批元数据，另加"允许改哪些路径 / 依赖"。
+#
+# 边界（改之前先读 doc/13 与 doc/00 §2）:
+#   * 本文件不是执行通道: 卡里的"证据"只能是命令与产物路径，不登记新的 MCP 工具；
+#   * 安全阈值/联锁判据不在卡里: 需要动它们的卡必须 risk_level=human 且 approval
+#     非空（人工审批点），并且接受 guard 的 trailer 校验；
+#   * 状态机只允许 backlog→planned→in_progress→review→done（blocked 可从任意态
+#     进入，回到 backlog 需写 note）。
+#
+# 机器校验: python3 -m agentops.loop.plan --check（静态用例也钉这一层）
+# 选卡:     python3 -m agentops.loop.plan --next   → 生成 data/logs/team/orders/<id>.md
+# ------------------------------------------------------------
+version: "1.0"
+updated: "2026-10-28"
+scope: agent-self-iteration
+
+tasks:
+  - id: AG-01
+    objective: 修复 insp_voice 把静态门禁拖红的问题并收敛包结构（只修测试与登记，不加业务能力）
+    inputs:
+      - "pytest tests/static -q 的失败输出"
+      - tests/static/test_voice_node.py
+      - src/insp_voice/
+    constraints:
+      - 不新增 ROS 话题/服务；语音仍是只读旁路
+      - 静态层不得 import pyttsx3/rclpy
+      - 只改测试结构与文档登记，不改语音判定语义
+    acceptance:
+      - "pytest tests/static -q 输出 0 failed, 0 error"
+      - "bash ci/static.sh 输出 CI_STATIC_OK"
+      - 包内只剩一份 voice_node.py，且没有 CMakeLists/重复测试
+    evidence:
+      - data/logs/team/orders/AG-01.md
+      - static 用例输出摘要
+    risk_level: confirm
+    owner: engineer
+    status: done
+    approval: none
+    allowed_paths:
+      - tests/static/
+      - src/insp_voice/
+      - doc/
+    depends_on: []
+    priority: 100
+    skill: build_and_test
+
+  - id: AG-02
+    objective: 把五角色的工具面从提示词约束升级为 Hermes 配置级 ACL（profile + tools.include）
+    inputs:
+      - config/agents/team.yaml
+      - host/hermes_config.host.yaml
+      - host/hermes_config_check.py
+    constraints:
+      - 只注册 rosclaw 一个 mcp_server，不新增 server
+      - 任何 profile 都不得包含喷放工具
+      - 默认 engineer profile 不得比现状更窄（否则复盘会变哑）
+    acceptance:
+      - "make hermes-check 无 FAIL"
+      - "python3 -m agentops.checks.mcp_surface 校验三个 profile 通过"
+      - 五角色到 profile 的映射在 team.yaml 里可查
+    evidence:
+      - data/logs/team/orders/AG-02.md
+      - make hermes-check 输出
+    risk_level: confirm
+    owner: engineer
+    status: done
+    approval: none
+    allowed_paths:
+      - host/
+      - config/agents/
+      - agentops/
+      - doc/
+    depends_on: []
+    priority: 80
+    skill: build_and_test
+
+  - id: AG-03
+    objective: 修正 doc/12 与 doc/00 §2 的冲突（多 MCP / ros2 CLI 建议），并加用例防止回潮
+    inputs:
+      - doc/12_Hermes用法.md
+      - doc/09_hermes数字工程师.md
+      - config/agents/team.yaml
+    constraints:
+      - 历史不删除：原文归档到 doc/archive/ 并注明“含未采纳方案”
+      - 不改变 doc/00 §2 的裁定（只允许 rosclaw 一条 ROS 执行面）
+      - 不新增 ROS 通路或工具
+    acceptance:
+      - "tests/static/test_agent_docs_alignment.py 全绿"
+      - doc/12 不再出现第二个 ROS MCP server 的接入建议
+      - doc/README 索引与归档索引都指向新文件
+    evidence:
+      - data/logs/team/orders/AG-03.md
+      - 静态用例输出
+    risk_level: auto
+    owner: documenter
+    status: done
+    approval: none
+    allowed_paths:
+      - doc/
+      - tests/static/
+    depends_on: []
+    priority: 70
+    skill: docs_sync
+
+  - id: AG-04
+    objective: 技能树去阈值化并修正灭火措辞（删除复制数值，统一六级联锁口径）
+    inputs:
+      - config/openclaw_skill_tree.yaml
+      - src/rosclaw/config/safety_config.yaml
+    constraints:
+      - 阈值唯一真源仍然是 safety_config.yaml；技能树只允许引用
+      - 不改变任何联锁判据
+      - 与 doc/03、AGENTS.md 的六级口径一致
+    acceptance:
+      - 技能树里不再出现限速/电池数值
+      - "tests/static/test_agent_docs_alignment.py 全绿"
+      - "bash tests/smoke/run_smoke.sh 输出 SMOKE_ALL_OK"
+    evidence:
+      - data/logs/team/orders/AG-04.md
+      - smoke 输出
+    risk_level: confirm
+    owner: engineer
+    status: done
+    approval: none
+    allowed_paths:
+      - config/
+      - tests/static/
+    depends_on: []
+    priority: 60
+    skill: build_and_test
+
+  - id: AG-05
+    objective: 用用例钉住 MCP 能力面（ROS server 只能 rosclaw；非 ROS server 必须 ros:false + purpose）
+    inputs:
+      - config/openclaw.json.example
+      - host/hermes_config.host.yaml
+      - agentops/checks/mcp_surface.py
+    constraints:
+      - 不新增 server；infer_switch 作为既有例外显式登记
+      - 只读校验，不启动任何进程
+    acceptance:
+      - "tests/static/test_mcp_surface.py 全绿"
+      - 人为加第三个 ROS server 时用例必须失败
+    evidence:
+      - data/logs/team/orders/AG-05.md
+      - 静态用例输出
+    risk_level: auto
+    owner: engineer
+    status: done
+    approval: none
+    allowed_paths:
+      - agentops/
+      - config/
+      - tests/static/
+    depends_on: []
+    priority: 55
+    skill: safety_audit
+
+  - id: AG-06
+    objective: 扩充 golden 评测集（must-allow + must-deny），让“Agent 改得对不对”可度量
+    inputs:
+      - agentops/evals/
+      - agentops/guard/
+    constraints:
+      - 评测只跑临时 git 仓库，不碰真实仓库历史
+      - must-deny 用例不得为了变绿而减少
+    acceptance:
+      - "python3 -m agentops.evals.run 输出 AGENT_EVAL_OK"
+      - must-deny 用例数 >= 6
+    evidence:
+      - data/logs/team/orders/AG-06.md
+      - 评测输出
+    risk_level: auto
+    owner: engineer
+    status: done
+    approval: none
+    allowed_paths:
+      - agentops/
+      - tests/static/
+    depends_on: [AG-05]
+    priority: 50
+    skill: build_and_test
+
+  - id: AG-07
+    objective: 周报口径固化（一次通过率/门禁首过率/deny 数/回退数/证据完整率）
+    inputs:
+      - agentops/runs.py
+      - data/logs/team/agent_runs.jsonl
+    constraints:
+      - 安全违规只读回归产物，不在周报里自行判定
+      - 指标口径变更必须同步 doc/13
+    acceptance:
+      - "python3 -m agentops.runs --summary 输出五个指标"
+      - "python3 -m agentops.report 生成 md 且含五项"
+    evidence:
+      - data/logs/team/orders/AG-07.md
+      - 周报样例
+    risk_level: auto
+    owner: coordinator
+    status: done
+    approval: none
+    allowed_paths:
+      - agentops/
+      - doc/
+    depends_on: [AG-01]
+    priority: 45
+    skill: project_scan
+
+  - id: AG-08
+    objective: 建立外部代码引入通道（pin + license + 风险 + 审批），并落地 pre-commit/jsonschema
+    inputs:
+      - agentops/upstream/registry.yaml
+      - scripts/fetch_upstream.sh
+      - requirements/test.txt
+    constraints:
+      - 业务层上游（unitree_ros2/champ/nav2 插件）本轮只登记，不引入
+      - candidate 状态不得被代码 import
+      - 离线交付必须有 wheels 政策
+    acceptance:
+      - "tests/static/test_upstream_registry.py 全绿"
+      - .pre-commit-config.yaml 可安装，pre-commit 依赖进 requirements/test.txt
+    evidence:
+      - data/logs/team/orders/AG-08.md
+      - 静态用例输出
+    risk_level: auto
+    owner: architect
+    status: done
+    approval: none
+    allowed_paths:
+      - agentops/
+      - requirements/
+      - scripts/
+      - doc/
+    depends_on: []
+    priority: 40
+    skill: project_scan
+
+  - id: AG-09
+    objective: 语音旁路补运维播报（姿态/链路/诊断），只转述既有判定、不复制阈值
+    inputs:
+      - src/insp_voice/insp_voice/voice_policy.py
+      - src/insp_voice/insp_voice/voice_node.py
+      - src/insp_voice/config/voice_utterances.yaml
+      - src/insp_diagnostics/（/diagnostics 五组等级）
+      - src/rosclaw/（/rosclaw/posture）
+    constraints:
+      - 只读：只允许订阅 /fire/status、/rosclaw/posture、/diagnostics，只发布 /voice/status
+      - 不读 safety_config、不比较任何阈值（不成为第二个安全判定点）
+      - 运维短语不得宣称“已停机/已限速/已安全”（只能“请检查/请处理”）
+    acceptance:
+      - "pytest tests/static/test_voice_node.py -q 全绿（含订阅数=3、无 client/service）"
+      - 诊断 level 的 bytes 能正确归一（b'\\x00' 不得被当成告警）
+      - doc/03 的 /voice/status 行同步（含 last_source）
+    evidence:
+      - data/logs/team/orders/AG-09.md
+      - tests/static/test_voice_node.py 20 例输出
+    risk_level: confirm
+    owner: engineer
+    status: done
+    approval: none
+    allowed_paths:
+      - src/insp_voice/
+      - tests/static/
+      - doc/
+    depends_on: []
+    priority: 30
+    skill: build_and_test
+
+  - id: AG-10
+    objective: 补齐宇树相机通路的“可执行打通路径”（适配器支持 image_topic 中继，仍不声明 CAMERA）
+    inputs:
+      - src/insp_base_driver/insp_base_driver/adapters/unitree.py
+      - config/adapters/unitree.adapter.yaml
+      - doc/04_厂商适配指南.md
+    constraints:
+      - 不凭空声明 CAMERA（声明即契约，无图源就是空承诺）
+      - 不改能力位、不改安全阈值、不新增话题
+    acceptance:
+      - "tests/static/test_adapter_capabilities.py 全绿（含宇树可开相机那条）"
+      - unitree.adapter.yaml 保留被注释的 image_topic 占位与两步说明
+      - doc/04 宇树行写明“两行打通、代码零修改”
+    evidence:
+      - data/logs/team/orders/AG-10.md
+      - tests/static/test_adapter_capabilities.py 输出
+    risk_level: confirm
+    owner: engineer
+    status: done
+    approval: none
+    allowed_paths:
+      - src/insp_base_driver/
+      - config/adapters/
+      - tests/static/
+      - doc/
+    depends_on: []
+    priority: 20
+    skill: vendor_adapter
+
+  - id: AG-11
+    objective: 把 OpenClaw 侧从“只有 exec=ask”升为 agent 级工具白名单（tools.allow），并钉住工具 id 命名
+    inputs:
+      - config/openclaw.json.example
+      - agentops/checks/mcp_surface.py
+      - "openclaw mcp probe rosclaw --json（工具 id 实测）"
+    constraints:
+      - 不改 MCP 工具集、不新增 server、不放宽 exec 审批
+      - 白名单必须包含 10 个 rosclaw 工具与 exec（漏掉 = 静默失能）
+      - 不得授予 browser/message/write/cron/sessions_spawn 等宽面
+    acceptance:
+      - "tests/static/test_mcp_surface.py 全绿（含前缀写错/漏工具两条反向断言）"
+      - "openclaw config validate 对模板无 schema 错误"
+      - doc/09 §11.1 记录工具 id 约定与实测命令
+    evidence:
+      - data/logs/team/orders/AG-11.md
+      - "openclaw mcp probe rosclaw --json -> rosclaw__<tool> × 10"
+    risk_level: confirm
+    owner: engineer
+    status: done
+    approval: none
+    allowed_paths:
+      - config/
+      - agentops/
+      - tests/static/
+      - doc/
+    depends_on: []
+    priority: 100
+    skill: project_scan
+
+  - id: AG-12
+    objective: 把文档相对链接/锚点巡检固化为 smoke 门禁（独立脚本，不新增 pytest 用例、不改用例计数）
+    inputs:
+      - doc/README.md（现行文档索引与维护规则）
+      - README.md / AGENTS.md / doc/00-13（Markdown 相对链接）
+      - tests/smoke/run_smoke.sh
+      - ci/static.sh
+    constraints:
+      - 不新增 pytest 用例：用例计数由 test_doc_facts.py 对账，本轮不得牵动 527 例口径
+      - doc/archive 是历史证据，按维护规则不修补旧链接、整体排除
+      - 只查仓库内相对路径与 .md 锚点，不联网、不请求任何外部 URL
+      - 围栏代码块与行内代码里的示例链接不计；不改任何业务代码与安全阈值
+    acceptance:
+      - "python3 tests/smoke/check_doc_links.py 输出 DOC_LINKS_OK"
+      - 临时目录构造断链/坏锚点时脚本必须非 0（反向自测，不碰仓库文件）
+      - "bash ci/static.sh 输出 CI_STATIC_OK，且静态收集数仍为 527 例"
+      - 旧归档页的 46 条历史断链不报错（排除规则生效）
+    evidence:
+      - data/logs/team/orders/AG-12.md
+      - check_doc_links.py 的正向/反向输出
+      - ci/static.sh 输出摘要（SMOKE_ALL_OK + CI_STATIC_OK）
+    risk_level: confirm
+    owner: engineer
+    status: done
+    approval: none
+    note: "guard --staged 分级 confirm（tests/smoke/**）；ci/ 未改动；评审 3 条发现复测均为误报（行号保持 / 注释含 ~~~ / dest=gate_step）"
+    allowed_paths:
+      - tests/smoke/
+      - doc/
+      - README.md
+      - AGENTS.md
+      - agentops/
+    depends_on: []
+    priority: 90
+    skill: docs_sync
+
+  - id: AG-13
+    objective: 让 agentops.runs CLI 能记录证据/改动文件/分级/门禁步骤，修复周报证据完整率被 CLI 口径误伤
+    inputs:
+      - agentops/runs.py
+      - doc/13_Agent自治迭代手册.md §7
+      - data/logs/team/agent_runs.jsonl（只读，不改历史行）
+    constraints:
+      - 只扩展可选参数，不改 outcome 取值与五个指标的统计口径
+      - 不修改、不删除任何历史 JSONL 记录（证据只追加）
+      - 不校验证据文件内容，只记录调用方给出的仓内路径
+    acceptance:
+      - "--file 临时路径 + --record 时，--evidence/--changed-files/--tier/--gate-step 原样落库"
+      - 临时记录 --summary 的 evidence_rate=1.0（带证据的 ok 行）
+      - "bash ci/static.sh 输出 CI_STATIC_OK，且静态用例数仍为 527"
+    evidence:
+      - data/logs/team/orders/AG-13.md
+      - 临时 JSONL 行与 --summary 输出
+      - ci/static.sh 输出摘要
+    risk_level: auto
+    owner: engineer
+    status: done
+    approval: none
+    allowed_paths:
+      - agentops/
+      - doc/
+    depends_on: []
+    priority: 80
+    skill: build_and_test
+
+  - id: AG-14
+    objective: 修正审计对“本机端点”的误判，并让漂移修正工具覆盖剩余 ERROR 项（活配置应用仍由人执行）
+    inputs:
+      - host/hermes_evolve.py
+      - host/patch_openclaw_config.py
+      - config/openclaw.json.example
+    constraints:
+      - 不修改 ~/.openclaw 活配置；evolution_policy 禁止 live_agent_config_edit
+      - 仅回环 baseUrl 或 ollama/local 前缀算本地；未声明 provider 仍按远端
+    acceptance:
+      - 回环 provider 不再报 remote_model；LAN 地址、相似域名、未声明 provider 仍报
+      - 漂移修正工具幂等收紧审计项，重复执行不反向放宽
+      - "bash ci/static.sh 输出 CI_STATIC_OK，静态用例数仍为 527"
+    evidence:
+      - host/hermes_evolve.py 与 host/patch_openclaw_config.py 的 diff
+      - data/logs/evolution/20261029_ag14_verify.log（LOCAL_MODEL_OK / PATCH_HARDEN_OK）
+      - data/logs/evolution/20261029_ag14_static.log（CI_STATIC_OK）
+    risk_level: confirm
+    owner: engineer
+    status: done
+    approval: none
+    note: "静态/团队/工程师门禁绿；LOCAL_MODEL_OK / PATCH_HARDEN_OK；活配置应用由 C 授权另步执行"
+    allowed_paths:
+      - host/
+      - tests/static/
+      - doc/
+    depends_on: []
+    priority: 85
+    skill: safety_audit

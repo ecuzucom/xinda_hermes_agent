@@ -1,0 +1,127 @@
+# agentops/upstream/registry.yaml — 外部代码/依赖引入登记（唯一真源）
+# ---------------------------------------------------------------------------
+# 为什么需要这张表
+#   "参考高星项目"最容易变成 `git clone` 完就往 src/ 里塞，事后没人说得清：
+#   这段代码哪来的、什么 license、钉的哪个 commit、有没有审过。
+#   把引入变成一条**可审计记录**：license / pin / integration / risk / status / signoff / test。
+#
+# status 语义（tests/static/test_upstream_registry.py 会校验）
+#   approved  — 已批准使用；必填 signoff（谁批的）与 test（怎么验证）
+#   candidate — 仅登记，代码里**不得** import / 不得出现在 CMakeLists 依赖里
+#   vendored  — 物理拷进仓库；必填 patches（改动序列）与 test（回归用例）
+#   rejected  — 明确不引入；必须写 reason（否则半年后有人再提一遍）
+#
+# in_use 标记（只对 candidate 有意义）
+#   true = **历史已在用**（launch/package.xml 已依赖），还没批准、本表只做
+#          license 交付声明待办。它不进“candidate 不得被 import”的校验，
+#          但必须写 reason 说清“还缺什么才能转 approved”。
+#   不填 = 未引入，源码里不得出现 import / find_package / <exec_depend>。
+#
+# 边界
+#   * 本表不是 license 清单的替代品：交付声明仍以各包 LICENSE 原件为准。
+#   * 机器人业务层上游（步态/导航/整机 SDK）属"新业务能力"，不在 L2 自治范围，
+#     只登记为 candidate，落地需走提案卡 + 人工审批（doc/13 §0）。
+version: "1.0"
+scope: "inspect_robot_ws · agent 基础设施层（Q3-b：允许引入，受 Q1 只做基础设施约束）"
+
+upstream:
+  - name: pre-commit
+    license: MIT
+    pin: ">=3.7,<4.0"
+    integration: "dev-only 钩子运行器：.pre-commit-config.yaml 里跑 trailing-whitespace / end-of-file / check-yaml + 本地 hook（make smoke、agent-guard）"
+    risk: low
+    rationale: "纯开发期工具，不进运行时、不进镜像、不产生 ROS 依赖"
+    status: approved
+    signoff: "本轮基础设施改造（doc/13 §8），未涉及业务能力与安全阈值"
+    test: "make agent-hooks-install && pre-commit run --all-files（本地）；CI 不依赖它，真门禁仍是 ci/static.sh"
+
+  - name: jsonschema
+    license: MIT
+    pin: ">=4.21,<5.0"
+    integration: "test/dev-only：agentops/paths.validate() 校验 backlog / lessons / registry / upstream 四份 YAML 契约"
+    risk: low
+    rationale: "替代手写字段校验；缺库时 fail-fast（D7），不静默跳过校验"
+    status: approved
+    signoff: "本轮基础设施改造（doc/13 §8）；只影响 agentops 自检，不影响运行时"
+    test: "python3 -m agentops.loop.plan --check && python3 -m agentops.memory.check"
+
+  - name: unitree_ros2
+    license: BSD-3-Clause
+    pin: "668d1ec（已固化在 scripts/fetch_upstream.sh，勿手改）"
+    integration: "整机 SDK 层：宇树真机话题/服务适配"
+    risk: high
+    rationale: "属机器人业务能力；引入后必须过 SafetyValidator 唯一出口，不能直连 cmd_vel"
+    status: candidate
+    signoff: null
+    test: "落地时须补：能力位对账 + 二次钳位用例 + HIL 三类故障归零"
+    reason: "本轮范围 = 只做 Agent 基础设施（Q1-b），业务层上游只登记"
+    in_use: true
+
+  - name: champ
+    license: BSD-3-Clause
+    pin: "未钉（候选）"
+    integration: "四足步态控制器：会接管 cmd_vel 生成，与'运动唯一出口'直接冲突"
+    risk: high
+    rationale: "候选评估：若引入必须重做运动链路论证，代价远大于收益"
+    status: candidate
+    signoff: null
+    test: "无（未引入）"
+    reason: "会绕过 /rosclaw/safe_cmd_vel 单一出口，需先在 doc/00 §2 走裁定"
+
+  - name: nav2_collision_monitor
+    license: Apache-2.0
+    pin: "humble 分支（候选）"
+    integration: "只借鉴其碰撞判据阈值公式，折进 src/rosclaw/src/safety_validator.cpp"
+    risk: medium
+    rationale: "引入**节点**会多出第二条速度出口；只抄判据不引节点"
+    status: candidate
+    signoff: null
+    test: "若抄判据：必须补 SafetyValidator gtest case（含取值边界）"
+    reason: "引节点会破坏运动唯一出口铁律"
+
+  - name: slam_toolbox
+    license: LGPL-2.1
+    pin: "apt ros-humble-slam-toolbox（运行时依赖，已在 launch 引用）"
+    integration: "建图：doc/10 建图流程与 launch 依赖"
+    risk: medium
+    rationale: "LGPL 需在交付声明中明示（动态链接、未修改源码）"
+    status: candidate
+    signoff: null
+    test: "建图流程回归见 doc/10；license 声明待交付文档补齐"
+    reason: "已在用但未做 license 交付声明，登记为待办"
+    in_use: true
+
+  - name: pyttsx3
+    license: MPL-2.0
+    pin: "==2.90（requirements/voice.txt，pip 钉版本）"
+    integration: "语音旁路(B18)：insp_voice 的 Python TTS 封装；镜像构建时 pip 安装，只在 voice_node 进程内使用"
+    risk: low
+    rationale: "纯输出旁路：缺包/初始化失败时节点降级 tts=degraded，不影响安全桥与其它节点"
+    status: candidate
+    signoff: null
+    test: "tests/static/test_voice_node.py + tests/static/test_deploy_orchestration.py::test_voice_service_is_deployable_with_tts_deps"
+    reason: "已在镜像中使用；MPL-2.0 的交付声明（随镜像附带 license 文本）尚未补"
+    in_use: true
+
+  - name: espeak
+    license: GPL-3.0-or-later
+    pin: "apt espeak 1.48.15+dfsg-3 + libespeak1（jammy）"
+    integration: "语音旁路(B18)：pyttsx3 2.90 用 ctypes 加载 libespeak.so.1 的发声引擎；espeak-ng 提供不了该 soname"
+    risk: medium
+    rationale: "GPL 引擎只作为系统库被语音旁路调用，不与本项目代码链接、不参与安全/运动链路"
+    status: candidate
+    signoff: null
+    test: "镜像构建期 `pyttsx3.init()` 自检（容器内实测 ENGINE_OK）+ 现场 `/voice/status` 的 tts 字段"
+    reason: "已在镜像中使用；GPL-3.0 分发义务说明（交付声明）未补，转 approved 前需法务口径"
+    in_use: true
+
+  - name: ros2_mcp_server_selfbuilt
+    license: "N/A（现场自建脚本，不入库）"
+    pin: "N/A"
+    integration: "曾用于让模型直接拼 ros2 命令的 shell 桥"
+    risk: high
+    rationale: "绕过 SafetyValidator 的第二条执行面，三条铁律直接冲突"
+    status: rejected
+    signoff: null
+    test: "无（禁止）"
+    reason: "doc/00 §2 裁定：只经 rosclaw 一个 MCP server；tests/static/test_mcp_surface.py 守住"

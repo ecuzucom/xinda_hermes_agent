@@ -1,0 +1,86 @@
+# Agent 交付路径分级（流程守卫，**不是**安全判定）
+# ------------------------------------------------------------
+# 定位: 回答"这次改动需要谁签字"，不回答"车能不能动"。
+#   限速/白名单/心跳/链路/姿态/悬崖/联锁的唯一判定点是
+#   src/rosclaw/src/safety_validator.cpp + mcp_server_node.cpp；
+#   guard 只读文件名与 commit trailer，绝不读阈值、不发速度、不判火情。
+#
+# 分级语义:
+#   human   —— 无审批锚点就拒绝合并（安全面、部署面、门禁自身、测试放宽）
+#   confirm —— 需要评审者看，但不需要交付负责人签字
+#   auto    —— 文档/agentops 自身等低风险改动
+#
+# 匹配顺序: human → confirm → auto（先命中先算），`**` 由 fnmatch 展开。
+# 改本文件 = 改门禁 = human 级（scripts/hooks/** 亦同）。
+version: "1.0"
+updated: "2026-10-28"
+
+tiers:
+  human:
+    - path: "src/rosclaw/config/safety_config.yaml"
+      reason: 安全阈值唯一真源
+    - path: "src/rosclaw/src/**"
+      reason: 安全桥判定代码
+    - path: "src/rosclaw/include/**"
+      reason: 安全桥头文件
+    - path: "src/rosclaw/srv/**"
+      reason: 安全桥服务契约
+    - path: "tests/hil/**"
+      reason: HIL 台架（放宽期限会让故障注入变装饰）
+    - path: "docker/**"
+      reason: 部署编排与镜像
+    - path: "ci/**"
+      reason: 门禁自身
+    - path: ".github/**"
+      reason: CI 自身
+    - path: "scripts/hooks/**"
+      reason: 本地钩子自身
+    - path: ".pre-commit-config.yaml"
+      reason: 钩子配置（可静默关掉守卫）
+    - path: "host/hermes_ops.sh"
+      reason: 启停唯一入口（白名单+审计）
+    - path: "config/agents/safety_policy.yaml"
+      reason: 三级执行与审批矩阵
+  confirm:
+    - path: "src/**"
+      reason: 业务代码
+    - path: "config/**"
+      reason: 配置（含 Agent 团队真源）
+    - path: "tests/**"
+      reason: 测试（未放宽时只需评审）
+    - path: "host/**"
+      reason: 宿主机脚本
+    - path: "scripts/**"
+      reason: 构建/拉取脚本
+    - path: "requirements/**"
+      reason: 依赖
+    - path: "Makefile"
+      reason: 门禁入口
+    - path: "AGENTS.md"
+      reason: Agent 工程手册
+    - path: ".gitignore"
+      reason: 忽略规则（可藏文件）
+  auto:
+    - path: "doc/**"
+      reason: 文档
+    - path: "agentops/**"
+      reason: 自治基础设施自身
+    - path: "README.md"
+      reason: 仓库说明
+
+# 需要 `Safety-Change-Ref:` 的路径（改这些必须引用 doc/00 §2 的裁定行）
+safety_paths:
+  - "src/rosclaw/**"
+  - "tests/hil/**"
+  - "ci/**"
+  - "config/agents/safety_policy.yaml"
+
+trailers:
+  human: ["Approved-by", "Evidence"]
+  safety: ["Safety-Change-Ref"]
+
+# 允许的 trailer 值前缀（Evidence 逐条必须能在仓内找到）
+trailer_help:
+  Approved-by: "现场/交付负责人姓名或工单号（不是 Agent 自称）"
+  Evidence: "逗号分隔的仓内证据路径（data/logs/*.json、报告 md 等）"
+  Safety-Change-Ref: "必须包含 doc/00 与 §2，例如 doc/00 §2 裁定表第 3 行"

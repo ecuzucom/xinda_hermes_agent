@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""一次 tick：从 backlog 选一张卡，经固定 wrapper 建一张 Hermes kanban 卡。
+
+边界
+    * 只读 backlog，只调用 host/hermes_kanban_submit.sh，不执行卡内任务；
+    * 每 tick 最多建一张卡；同任务已有卡则跳过，避免重复派单；
+    * flock 单实例、超时、审计 JSONL；不常驻、不重试、不自动合并/部署。
+
+用法
+    python3 host/agent_loop_tick.py --project-root /tools/workspace/inspect_robot_ws
+    python3 host/agent_loop_tick.py --dry-run
+退出码: 0 = 无卡/跳过/成功/ dry-run；1 = Hermes 或 wrapper 失败；2 = 配置错误
+"""
+import argparse
+import fcntl
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from datetime import datetime, timezone
+
+BOARD = "inspect-robot-ws"
+TITLE_MAX_BYTES = 200
+BODY_MAX_BYTES = 16384
+TICK_TIMEOUT = 120
+# 项目角色各自对应同名 Hermes profile。缺 profile 时 tick 直接失败，
+# 避免再产生 coder-a/tester-a 那类无人认领的卡。
+PROFILE_MAP = {
+    "coordinator": "coordinator",
+    "architect": "architect",
+    "engineer": "engineer",
+    "reviewer": "reviewer",
+    "documenter": "documenter",
+}
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _audit(path, **row):
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"ts": _now(), **row}, ensure_ascii=False) + "\n")
+
+
+def _truncate_bytes(text, limit):
+    data = text.encode("utf-8")
+    if len(data) <= limit:
+        return text
+    return data[:limit].decode("utf-8", "ignore").rstrip()
+
+
+def _hermes_bin():
+    env = os.environ.get("INSP_HERMES_BIN", "")
+    if env and os.access(env, os.X_OK):
+        return env
+    return shutil.which("hermes")
+
+
+def _card_titles(hermes_bin):
+    """返回当前看板可见卡标题；读不到就返回 None，调用方按失败关闭处理。"""
+    cmd = [hermes_bin, "kanban", "--board", BOARD, "list", "--json"]
+    try:
+        proc = subprocess.run(
+            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, timeout=TICK_TIMEOUT, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+    if proc.returncode != 0:
+        return None, (proc.stderr or "").strip()[-500:]
+    try:
+        doc = json.loads(proc.stdout or "[]")
+    except ValueError:
+        return None, "kanban list 输出不是合法 JSON"
+    if isinstance(doc, dict):
+        doc = doc.get("tasks") or doc.get("items") or []
+    if not isinstance(doc, list):
+        return None, "kanban list JSON 结构未知"
+    return [str(item.get("title") or "") for item in doc if isinstance(item, dict)], None
+
+
+def _write_order(project_root, task, body):
+    path = os.path.join(project_root, "data", "logs", "team", "orders",
+                        f"{task['id']}.md")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(body)
+    os.replace(tmp, path)
+    return path
+
+
+def _parse_card_id(stdout):
+    matched = re.search(r"SUBMITTED task=(\S+)", stdout or "")
+    return matched.group(1) if matched else ""
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Agent 循环 tick（单次派单）")
+    parser.add_argument(
+        "--project-root",
+        default=os.environ.get("INSP_PROJECT_ROOT")
+        or os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+    parser.add_argument("--module-root", help="agentops 所在仓库，默认同 --project-root")
+    parser.add_argument("--backlog", help="默认 <project-root>/agentops/loop/backlog.yaml")
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args(argv)
+
+    root = os.path.realpath(args.project_root)
+    module_root = os.path.realpath(args.module_root or root)
+    backlog = os.path.realpath(
+        args.backlog or os.path.join(root, "agentops", "loop", "backlog.yaml"))
+    wrapper = os.environ.get(
+        "INSP_KANBAN_WRAPPER", os.path.join(root, "host", "hermes_kanban_submit.sh"))
+    audit = os.environ.get(
+        "INSP_TICK_AUDIT", os.path.join(root, "data", "logs", "agent_loop_tick.jsonl"))
+    lock_path = os.environ.get(
+        "INSP_TICK_LOCK", os.path.join(root, "data", "logs", "agent_loop_tick.lock"))
+
+    os.makedirs(os.path.dirname(audit) or ".", exist_ok=True)
+    lock_fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        _audit(audit, action="locked")
+        print("LOCKED: 已有 tick 在运行")
+        return 0
+
+    sys.path.insert(0, module_root)
+    try:
+        from agentops.loop import plan
+    except (ImportError, SyntaxError) as exc:
+        _audit(audit, action="error", detail=f"import: {exc}")
+        print(f"ERROR: 无法导入 agentops.loop.plan: {exc}", file=sys.stderr)
+        return 2
+
+    try:
+        data = plan.load(backlog)
+    except (OSError, ValueError) as exc:
+        _audit(audit, action="error", detail=f"backlog: {exc}")
+        print(f"ERROR: backlog 校验失败: {exc}", file=sys.stderr)
+        return 2
+
+    task = plan.select_next(data)
+    if task is None:
+        _audit(audit, action="no_task")
+        print("NO_TASK: backlog 没有可开工的卡")
+        return 0
+
+    role = task["owner"]
+    profile = PROFILE_MAP.get(role)
+    if not profile:
+        _audit(audit, action="error", task=task["id"], detail=f"owner: {role}")
+        print(f"ERROR: 任务 {task['id']} 的 owner 不在角色映射: {role}", file=sys.stderr)
+        return 2
+
+    hermes_home = os.environ.get("HERMES_HOME", os.path.expanduser("~/.hermes"))
+    profile_dir = os.path.join(hermes_home, "profiles", profile)
+    if not os.path.isdir(profile_dir):
+        detail = f"profile 不在盘上: {profile_dir}"
+        _audit(audit, action="error", task=task["id"], role=role, detail=detail)
+        print(f"ERROR: {detail}；先运行 host/install_hermes_roles.sh", file=sys.stderr)
+        return 1
+
+    title = f"[{task['id']}][{role}] " + " ".join(str(task["objective"]).split())
+    title = _truncate_bytes(title, TITLE_MAX_BYTES)
+    meta = (f"\n## 9. 运行元数据\n"
+            f"- project_role: {role}\n"
+            f"- hermes_profile: {profile}\n"
+            f"- backlog: {os.path.relpath(backlog, root)}\n")
+    body = _truncate_bytes(plan.work_order(task),
+                           BODY_MAX_BYTES - len(meta.encode("utf-8"))) + meta
+
+    hermes_bin = _hermes_bin()
+    if not hermes_bin:
+        _audit(audit, action="error", task=task["id"], detail="hermes not found")
+        print("ERROR: 找不到 hermes 可执行文件", file=sys.stderr)
+        return 1
+    titles, err = _card_titles(hermes_bin)
+    if titles is None:
+        _audit(audit, action="error", task=task["id"], detail=f"list: {err}")
+        print(f"ERROR: 读取看板失败: {err}", file=sys.stderr)
+        return 1
+
+    if any(f"[{task['id']}]" in title for title in titles):
+        _audit(audit, action="skip_existing", task=task["id"], role=role,
+               profile=profile)
+        print(f"SKIP_EXISTING: {task['id']} 已有看板卡")
+        return 0
+
+    if args.dry_run:
+        _audit(audit, action="dry_run", task=task["id"], role=role,
+               profile=profile, title=title)
+        print(f"DRY_RUN task={task['id']} role={role} profile={profile}")
+        print(f"TITLE {title}")
+        return 0
+
+    order = _write_order(root, task, body)
+    if not os.path.isfile(wrapper) or not os.access(wrapper, os.X_OK):
+        _audit(audit, action="error", task=task["id"], detail=f"wrapper: {wrapper}")
+        print(f"ERROR: 派单入口不可执行: {wrapper}", file=sys.stderr)
+        return 2
+
+    cmd = [wrapper, "--title", title, "--assignee", profile, "--body", body]
+    env = os.environ.copy()
+    env.setdefault("HERMES_SUBMIT_CLIENT", "agent-loop-tick")
+    env["INSPECT_WS"] = root
+    try:
+        proc = subprocess.run(
+            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, timeout=TICK_TIMEOUT,
+            check=False, env=env)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        detail = f"{type(exc).__name__}: {exc}"
+        _audit(audit, action="error", task=task["id"], detail=detail)
+        print(f"ERROR: 派单失败: {detail}", file=sys.stderr)
+        return 1
+
+    card_id = _parse_card_id(proc.stdout)
+    if proc.returncode != 0 or not card_id:
+        detail = (proc.stderr or proc.stdout or "").strip()[-800:]
+        _audit(audit, action="error", task=task["id"], role=role,
+               profile=profile, rc=proc.returncode, detail=detail)
+        print(f"ERROR: 派单失败 rc={proc.returncode}\n{detail}", file=sys.stderr)
+        return 1
+
+    if task["status"] == "backlog":
+        try:
+            plan.set_status(backlog, task["id"], "planned", note="tick dispatched")
+        except ValueError as exc:
+            _audit(audit, action="error", task=task["id"], card=card_id,
+                   detail=f"status: {exc}")
+            print(f"ERROR: 卡片已建但状态回填失败: {exc}", file=sys.stderr)
+            return 1
+
+    _audit(audit, action="created", task=task["id"], role=role, profile=profile,
+           card=card_id, order=os.path.relpath(order, root))
+    print(f"DISPATCHED task={task['id']} card={card_id} profile={profile}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

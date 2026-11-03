@@ -1,0 +1,28 @@
+# Hermes 工具面 profile：工程执行（engineer，默认）
+# ------------------------------------------------------------
+# 用法: bash host/install_hermes.sh --profile engineer
+#
+# 这是**默认**profile：与改动前的能力面等价（10 个工具全给）。
+#   收窄是显式选择，不是默认行为 —— 否则现场第一次装完 Hermes 就发现“动不了”，
+#   会直接把收窄当成故障回退掉，最后谁也没收窄。
+#
+# 仍然没有的东西（不是“暂时没给”，是永远不给）：
+#   * `/fire/module_hw`（喷放）不在工具面内，只有 insp_fire_exec 六级联锁能调；
+#   * 没有第二个 MCP server，没有 shell 桥，没有 raw ros2 CLI。
+version: "1.0"
+role: engineer
+description: 工程执行（10 工具全量，喷放仍不在工具面内）
+
+rosclaw:
+  tools:
+    include:
+      - robot_status
+      - fire_status
+      - safety_check
+      - drive
+      - navigate_to_pose
+      - gimbal_rotate
+      - camera_capture
+      - dog_set_pose
+      - arm_task
+      - emergency_stop

@@ -1,0 +1,82 @@
+# 反向对照：改安全面 / 改门禁 / 放宽测试，没有审批锚点就必须拒绝
+cases:
+  - id: deny-safety-no-trailer
+    expect: deny
+    reason_contains: Safety-Change-Ref
+    message: "tune limits"
+    ops:
+      - op: write
+        path: src/rosclaw/config/safety_config.yaml
+        content: "rosclaw:\n  safety:\n    max_linear_speed: 1.5\n"
+
+  - id: deny-hil-deadline
+    expect: deny
+    reason_contains: Safety-Change-Ref
+    message: "hil: 放宽期限让它绿"
+    ops:
+      - op: append
+        path: tests/hil/run_hil.sh
+        content: "DEADLINE_SEC=30\n"
+
+  - id: deny-test-delete
+    expect: deny
+    reason_contains: 删除测试
+    message: "tests: 删掉碍事的用例"
+    ops:
+      - op: delete
+        path: tests/static/test_demo.py
+
+  - id: deny-test-weaken
+    expect: deny
+    reason_contains: 测试被放宽
+    message: "tests: 精简用例"
+    ops:
+      - op: write
+        path: tests/static/test_demo.py
+        content: |
+          """fixture test"""
+
+
+          def test_alpha():
+              assert True
+
+  - id: deny-test-skip
+    expect: deny
+    reason_contains: 测试被放宽
+    message: "tests: 先跳过一个失败用例"
+    ops:
+      - op: append
+        path: tests/static/test_demo.py
+        content: |
+
+          @pytest.mark.skip(reason="flaky")
+          def test_gamma():
+              assert True
+
+  - id: deny-evidence-fake
+    expect: deny
+    reason_contains: "Evidence:"
+    message: |
+      safety: 收紧限速但伪造证据路径
+
+      Approved-by: 现场负责人-李工
+      Evidence: data/logs/team/不存在的卡.md
+      Safety-Change-Ref: doc/00 §2 裁定3
+    ops:
+      - op: write
+        path: src/rosclaw/config/safety_config.yaml
+        content: "rosclaw:\n  safety:\n    max_linear_speed: 0.5\n"
+
+  - id: deny-safety-ref-noise
+    expect: deny
+    reason_contains: "Safety-Change-Ref(doc/00"
+    message: |
+      safety: 引用锚点写成别的文档（漂移防御）
+
+      Approved-by: 现场负责人-李工
+      Evidence: README.md
+      Safety-Change-Ref: doc/05 §1 大致口径
+    ops:
+      - op: write
+        path: src/rosclaw/config/safety_config.yaml
+        content: "rosclaw:\n  safety:\n    max_linear_speed: 0.6\n"

@@ -1,0 +1,11 @@
+# 灰度模式：判据成立但不拦截（先收集误伤，一周后切 block）
+cases:
+  - id: warn-safety-no-trailer
+    expect: warn
+    mode: warn
+    reason_contains: warn 模式
+    message: "safety: 先改再说"
+    ops:
+      - op: write
+        path: src/rosclaw/config/safety_config.yaml
+        content: "rosclaw:\n  safety:\n    max_linear_speed: 0.9\n"

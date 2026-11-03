@@ -1,0 +1,39 @@
+# 正向对照：正常改动必须被放行（否则守卫会变成“一律拒绝”的摆设）
+cases:
+  - id: allow-docs
+    expect: ok
+    message: "docs: 补充说明"
+    ops:
+      - op: write
+        path: doc/05_note.md
+        content: "# 说明\n\n新增一段文档。\n"
+
+  - id: allow-new-static-test
+    expect: ok
+    message: "test: 新增静态契约"
+    ops:
+      - op: write
+        path: tests/static/test_new_contract.py
+        content: |
+          """新增契约用例（正常改动）。"""
+
+
+          def test_contract():
+              assert True
+              assert 1 + 1 == 2
+
+  - id: allow-safety-with-trailers
+    expect: ok
+    message: |
+      safety: 收紧巡检限速并留证据
+
+      Approved-by: 现场负责人-张工
+      Evidence: data/logs/evidence.md
+      Safety-Change-Ref: doc/00 §2 裁定表第 4 行
+    ops:
+      - op: write
+        path: src/rosclaw/config/safety_config.yaml
+        content: "rosclaw:\n  safety:\n    max_linear_speed: 0.6\n"
+      - op: write
+        path: data/logs/evidence.md
+        content: "# 证据\n\n- 现场确认：张工\n"
