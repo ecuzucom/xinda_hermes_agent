@@ -42,6 +42,7 @@ PYTHONPATH=. python3 -m hermes_board serve              # 本地只读 Web 看�
 ```
 
 推送/发布前一条命令复算全部判据：`bash scripts/all_gate.sh` → `ALL_GATE_OK`
+自治 tick 开工前逐战线台账预检：`python3 scripts/legion_preflight.py` → `PREFLIGHT_OK`（含 registry 对账与暂存压力读数）
 
 ## 任务卡法典（核心抽象）
 
