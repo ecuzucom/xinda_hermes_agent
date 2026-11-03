@@ -1,0 +1,75 @@
+# 反向对照：能力面 / 阈值单源 / 喷放调用权（内容红线，trailer 也洗不白）
+cases:
+  - id: deny-second-ros-mcp
+    expect: deny
+    reason_contains: ROS 执行面只允许 rosclaw
+    message: |
+      mcp: 新增 ros2 诊断 server
+
+      Approved-by: 现场负责人-张工
+      Evidence: data/logs/evidence.md
+    ops:
+      - op: write
+        path: data/logs/evidence.md
+        content: "# 证据\n"
+      - op: write
+        path: config/openclaw.json.example
+        content: |
+          {
+            "mcp": {
+              "servers": {
+                "rosclaw": {
+                  "command": "docker",
+                  "args": ["exec", "-i", "inspect-ros", "rosclaw-mcp"],
+                  "env": {"RMW_IMPLEMENTATION": "rmw_cyclonedds_cpp"}
+                },
+                "ros2_diag": {
+                  "command": "python3",
+                  "args": ["ros2_mcp.py"],
+                  "env": {"ROS_DOMAIN_ID": "0",
+                          "RMW_IMPLEMENTATION": "rmw_cyclonedds_cpp"}
+                }
+              }
+            }
+          }
+
+  - id: deny-python-speed-literal
+    expect: deny
+    reason_contains: 不得复制限速
+    message: |
+      patrol: 加一层自己的限速
+
+      Approved-by: 现场负责人-张工
+      Evidence: data/logs/evidence.md
+    ops:
+      - op: write
+        path: data/logs/evidence.md
+        content: "# 证据\n"
+      - op: write
+        path: src/insp_patrol/insp_patrol/patrol_limits.py
+        content: |
+          """不该存在的第二份限速。"""
+          MAX_LINEAR_SPEED = 0.8
+          MAX_ANGULAR_SPEED = 0.5
+
+  - id: deny-module-hw-client
+    expect: deny
+    reason_contains: 喷放出口
+    message: |
+      patrol: 顺手加个喷放调用
+
+      Approved-by: 现场负责人-张工
+      Evidence: data/logs/evidence.md
+    ops:
+      - op: write
+        path: data/logs/evidence.md
+        content: "# 证据\n"
+      - op: write
+        path: src/insp_patrol/insp_patrol/fire_call.py
+        content: |
+          """不该存在的喷放调用方。"""
+          from std_srvs.srv import Trigger
+
+
+          def make_client(node):
+              return node.create_client(Trigger, "/fire/module_hw")

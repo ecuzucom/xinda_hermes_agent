@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.env
+*.env
+!*.example
+backlog.yaml
+agentops/registry.yaml
+agentops/guard/paths.yaml
+runs/
+*.log
+*.sqlite

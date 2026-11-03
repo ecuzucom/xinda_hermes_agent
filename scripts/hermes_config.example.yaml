@@ -1,0 +1,86 @@
+# ============================================================
+# Hermes Agent 配置 (host 原生部署) - inspect_robot_ws 复盘伴生
+# 目标路径: ~/.hermes/config.yaml
+# 后端: 本机 Ollama qwen3.5:9b-64k @ 127.0.0.1:11434/v1 (OpenAI 兼容)
+#
+# 为什么 Hermes 不能直接用工程 vLLM:
+#   Hermes 0.22.4 在 agent/model_metadata.py 有 MINIMUM_CONTEXT_LENGTH=64000
+#   硬门槛, 低于即 raise; 工程 vLLM 为 12GB 卡上的 20480 上下文, 且 8B-AWQ 的
+#   64K KV 也放不下。Ollama 派生模型只在 Modelfile 钉 num_ctx=65536, 不复制权重。
+#   这是 Hermes 的唯一例外; 机器人主链路与 OpenClaw 仍然走 vLLM 20K。
+#
+# 权限边界 (必须如实理解):
+#   * 保留 Hermes 默认 toolsets (terminal/delegation), 它不是只读沙箱;
+#   * mcp_servers **只注册 rosclaw**（10 个工具，与 OpenClaw 同一条 socket 与
+#     同一份审计）；运动仍由 C++ SafetyValidator 与灭火六级联锁判定；
+#     喷放（/fire/module_hw）不在工具面里，只有 insp_fire_exec 能调;
+#   * 想收窄成只读子集：在 rosclaw 下加 tools.include（不改代码、不另写 server）;
+#   * approvals.deny 只是纵深防御（拦裸 shell 命令），可被绕过，不能当成硬隔离。
+#
+# GPU: Ollama 常驻会占满 12GB, 与 vLLM 严格分时。switch_llm.sh/switch_vlm.sh
+#      启动前经 host/hermes_gpu_guard.sh 检查, 冲突默认拒绝。
+# ============================================================
+
+model:
+  default: "qwen3.5:9b-64k"
+  # 0.22.4 的 provider 校验列表里没有 ollama/vllm, 本地 OpenAI 兼容端点用 custom
+  provider: custom
+  base_url: "http://127.0.0.1:11434/v1"
+  # 非密钥; Ollama 不校验, 仅满足 OpenAI SDK 非空要求
+  api_key: "dummy"
+  context_length: 65536
+
+memory:
+  memory_enabled: true
+  provider: ""
+
+terminal:
+  backend: local
+  cwd: "/tools/workspace/inspect_robot_ws"
+  timeout: 300
+
+delegation:
+  max_spawn_depth: 2
+  orchestrator_enabled: true
+  subagent_auto_approve: false
+
+# 唯一注册项: rosclaw（与 OpenClaw 完全同一条通路 / 同一个 socket / 同一份审计）。
+# 字段按 Hermes 0.22.x 的 stdio 形态：command + args/env/connect_timeout。
+# 为什么不另写一个“只读 server”：多一个 server 就多一条没人审的通道；收窄粒度用
+# tools.include（例如只给 robot_status / fire_status），不要拷贝一份协议实现。
+mcp_servers:
+  rosclaw:
+    command: "docker"
+    args: ["exec", "-i", "inspect-ros", "rosclaw-mcp"]
+    connect_timeout: 30
+
+approvals:
+  mode: smart
+  timeout: 300
+  cron_mode: deny
+  single_query_mode: deny
+  unattended_mode: deny
+  deny:
+    - "*ros2 control*"
+    - "*cmd_vel*"
+    - "*cmd_pos*"
+    - "*cmd_angle*"
+    - "*ros2 service call /arm*"
+    - "*pkill*"
+    - "*systemctl restart*"
+    - "*rm -rf*"
+    - "*sudo*"
+
+# 本地原生部署不接任何 IM 平台。必须显式关掉 feishu：它被 env 探测当成“已配置”后，
+# 网关启动时会在 **asyncio 事件循环线程上同步**下载/安装 lark-oapi 依赖（弱网下 >90s），
+# 直接卡死 housekeeping/cron 派发，liveness watchdog 连丢 3 次探针后以 code 75 自杀 → 崩溃循环。
+# YAML 里出现过 enabled 键会被 loader 打上 _enabled_explicit 标记，env 启用通道
+# (gateway/config_env.py:_enable_plugin_platform) 据此永久跳过该平台。
+platforms:
+  feishu:
+    enabled: false
+
+gateway:
+  service_install_choice: install
+
+_config_version: 51

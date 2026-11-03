@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+"""Hermes 配置契约检查: native schema + 64K 硬门槛 + 无 ROS 通路。
+
+只读 YAML, 不启动 Hermes。--probe 额外请求 OpenAI 兼容 /models 端点。
+退出码: 0 全过 / 1 有问题 / 2 用法或文件错误。
+"""
+import argparse
+import ast
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+try:
+    import yaml
+except ImportError:
+    sys.exit("需要 pyyaml: apt install python3-yaml")
+
+# Hermes 0.22.4 hermes_cli/config_defaults.py 的顶层键 (pin 版本内有效)。
+# 只用于挡住 V1.0 的 safety/audit 之类非 native 段; 新增 Hermes 版本时同步这里。
+NATIVE_TOP_LEVEL = {
+    "model", "providers", "fallback_providers", "fallback",
+    "credential_pool_strategies", "toolsets", "database", "runtime",
+    "max_concurrent_sessions", "max_live_sessions", "session", "attachments",
+    "agent", "terminal", "web", "browser", "worktrees", "checkpoints",
+    "context_file_max_chars", "context_file_read_timeout", "file_read_max_chars",
+    "mcp_discovery_timeout", "mcp_single_query_discovery_timeout", "mcp",
+    "mcp_servers", "platforms",
+    "tool_output", "tool_loop_guardrails", "compression", "prompt_caching",
+    "openrouter", "bedrock", "auxiliary", "display", "dashboard", "privacy",
+    "tts", "stt", "voice", "vision", "wake_word", "human_delay", "context",
+    "memory", "delegation", "prefill_messages_file", "goals", "loops", "moa",
+    "skills", "curator", "honcho", "timezone", "slack", "discord", "whatsapp",
+    "telegram", "mattermost", "matrix", "approvals", "command_allowlist",
+    "quick_commands", "platform_hints", "plugins", "hooks", "hooks_auto_accept",
+    "personalities", "auth", "security", "cron", "kanban", "bot_mode",
+    "code_execution", "tools", "logging", "model_catalog", "model_overrides",
+    "models_dev", "network", "monitoring", "gateway", "streaming", "sessions",
+    "onboarding", "telemetry", "doctor", "updates", "lsp", "x_search", "vault",
+    "secrets", "paste_collapse_threshold", "paste_collapse_threshold_fallback",
+    "paste_collapse_char_threshold", "bot_desktop", "computer_use", "proxy",
+    "desktop", "nous", "vertex", "local_runtime", "_config_version",
+}
+
+# V1.0 遗留键: 顶层 tools/mcp 在 Hermes 里确实存在, 但当时写的是不存在的子键。
+LEGACY_SUBKEYS = {
+    "tools": {"filesystem", "ros_log_reader", "patrol_log_path",
+              "image_analysis", "image_path"},
+    "mcp": {"port", "host", "allowed_callers"},
+}
+
+MIN_CONTEXT = 64_000
+
+# profile 校验的允许集：从 MCP 节点 AST 解析 TOOLS 键（不 import rclpy）。
+MCP_NODE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "src", "rosclaw", "mcp", "rosclaw_mcp_node.py")
+
+
+def mcp_tool_names(path=MCP_NODE):
+    """读 rosclaw_mcp_node.py 的 TOOLS 字典字面量键。"""
+    with open(path, encoding="utf-8") as fh:
+        tree = ast.parse(fh.read())
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id == "TOOLS":
+                    return {k.value for k in node.value.keys
+                            if isinstance(k, ast.Constant)}
+    raise AssertionError(f"{path} 里找不到 TOOLS 字典字面量")
+
+
+def check_profiles(directory, tools=None):
+    """校验 host/hermes_profiles/*.yaml：include ⊆ TOOLS、不含运动越权/喷放。"""
+    tools = set(tools or mcp_tool_names())
+    errors = []
+    if not os.path.isdir(directory):
+        return [f"缺 profile 目录: {directory}"]
+    seen = set()
+    for name in sorted(os.listdir(directory)):
+        if not name.endswith((".yaml", ".yml")):
+            continue
+        path = os.path.join(directory, name)
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = yaml.safe_load(fh) or {}
+        except (OSError, yaml.YAMLError) as exc:
+            errors.append(f"{name}: 解析失败 {exc}")
+            continue
+        include = ((data.get("rosclaw") or {}).get("tools") or {}).get("include")
+        if not isinstance(include, list) or not include:
+            errors.append(f"{name}: 必须给 rosclaw.tools.include 非空列表")
+            continue
+        unknown = sorted(set(include) - tools)
+        if unknown:
+            errors.append(f"{name}: include 含未知工具 {unknown}（只能是 10 工具子集）")
+        if any("module" in tool or "discharge" in tool for tool in include):
+            errors.append(f"{name}: 喷放工具永远不在工具面内")
+        if name.startswith("readonly") and set(include) & {
+                "drive", "navigate_to_pose", "gimbal_rotate", "arm_task",
+                "dog_set_pose", "emergency_stop"}:
+            errors.append(f"{name}: readonly profile 不得包含运动/急停工具")
+        if name.startswith("reviewer") and set(include) & {
+                "drive", "navigate_to_pose", "gimbal_rotate", "arm_task",
+                "dog_set_pose"}:
+            errors.append(f"{name}: reviewer 只允许急停，不得包含运动工具")
+        seen.add(name)
+    if not seen:
+        errors.append(f"{directory} 下没有任何 profile")
+    return errors
+
+
+def _loopback(url):
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except ValueError:
+        return False
+    return (parsed.scheme in ("http", "https")
+            and parsed.hostname in ("127.0.0.1", "localhost", "::1"))
+
+
+def check_config(cfg):
+    errors = []
+
+    def need(cond, msg):
+        if not cond:
+            errors.append(msg)
+
+    need(isinstance(cfg, dict), "顶层必须是 map")
+    if not isinstance(cfg, dict):
+        return errors
+
+    unknown = sorted(set(cfg) - NATIVE_TOP_LEVEL)
+    need(not unknown, f"非 native 顶层键: {unknown}")
+
+    for section, legacy in LEGACY_SUBKEYS.items():
+        if section in cfg:
+            value = cfg[section]
+            need(isinstance(value, dict), f"{section} 必须是 map")
+            if isinstance(value, dict):
+                hit = sorted(set(value) & legacy)
+                need(not hit, f"{section} 含 V1.0 遗留子键: {hit}")
+
+    model = cfg.get("model")
+    need(isinstance(model, dict), "model 必须是 map")
+    if isinstance(model, dict):
+        need(isinstance(model.get("default"), str) and model["default"],
+             "model.default 必须是非空字符串")
+        need(model.get("provider") == "custom",
+             "model.provider 必须是 custom (本地 OpenAI 兼容端点)")
+        base_url = model.get("base_url")
+        need(isinstance(base_url, str) and _loopback(base_url),
+             "model.base_url 必须是环回地址的 http(s) 端点")
+        ctx = model.get("context_length")
+        need(isinstance(ctx, int) and ctx >= MIN_CONTEXT,
+             f"model.context_length 必须 >= {MIN_CONTEXT} (Hermes 0.22.4 硬门槛)")
+        need("fallbacks" not in model,
+             "model.fallbacks 不是 native 键; 用顶层 fallback_providers")
+
+    memory = cfg.get("memory")
+    need(isinstance(memory, dict) and memory.get("memory_enabled") is True,
+         "memory.memory_enabled 必须显式为 true")
+
+    servers = cfg.get("mcp_servers")
+    need(isinstance(servers, dict), "mcp_servers 必须存在且为 map")
+    if isinstance(servers, dict):
+        # 只允许 rosclaw 一项（doc/00 §2 裁定）：多一个 server 就多一条没人审的
+        # 通道；少一项或者把 command 改掉，则是“看起来能查运行时”的空架子。
+        need(set(servers) == {"rosclaw"},
+             "mcp_servers 只允许注册 rosclaw（10 个工具）；当前含 "
+             f"{sorted(servers)}")
+        entry = servers.get("rosclaw")
+        need(isinstance(entry, dict), "rosclaw 必须是一个 map")
+        if isinstance(entry, dict):
+            need(entry.get("command") == "docker",
+                 "rosclaw.command 必须是 docker（复用容器内 socket）")
+            args = entry.get("args")
+            need(isinstance(args, list) and "exec" in args and "-i" in args,
+                 "rosclaw.args 必须含 exec/-i（stdio 契约：docker exec -i ...）")
+            need(isinstance(args, list) and "rosclaw-mcp" in args,
+                 "rosclaw.args 必须包含 rosclaw-mcp（否则连的不是安全桥 MCP）")
+            tools = entry.get("tools")
+            need(tools is None or isinstance(tools, dict),
+                 "rosclaw.tools 必须是 map（include/exclude 白名单）")
+
+    approvals = cfg.get("approvals")
+    need(isinstance(approvals, dict), "approvals 必须是 map")
+    if isinstance(approvals, dict):
+        need(approvals.get("mode") in ("smart", "manual"),
+             "approvals.mode 必须是 smart/manual (不能 off)")
+        for key in ("cron_mode", "single_query_mode", "unattended_mode"):
+            need(approvals.get(key) == "deny", f"approvals.{key} 必须是 deny")
+        timeout = approvals.get("timeout")
+        need(isinstance(timeout, int) and timeout > 0,
+             "approvals.timeout 必须是正整数")
+        if "deny" in approvals:
+            deny = approvals["deny"]
+            need(isinstance(deny, list) and all(isinstance(x, str) for x in deny),
+                 "approvals.deny 必须是字符串列表")
+
+    feishu = ((cfg.get("platforms") or {}).get("feishu")
+              if isinstance(cfg.get("platforms"), dict) else None)
+    need(isinstance(feishu, dict) and feishu.get("enabled") is False,
+         "platforms.feishu.enabled 必须显式为 false (防止 gateway 崩溃循环)")
+
+    return errors
+
+
+def probe(cfg):
+    model = cfg.get("model") or {}
+    base_url = str(model.get("base_url") or "").rstrip("/")
+    model_id = model.get("default")
+    if not base_url or not model_id:
+        return ["probe: 缺 model.base_url 或 model.default"]
+    url = base_url + "/models"
+    req = urllib.request.Request(url)
+    api_key = model.get("api_key")
+    if api_key:
+        req.add_header("Authorization", f"Bearer {api_key}")
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            payload = json.load(resp)
+    except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+        return [f"probe: {url} 不可用: {exc}"]
+    ids = [m.get("id") for m in payload.get("data", [])
+           if isinstance(m, dict)]
+    if model_id not in ids:
+        return [f"probe: {model_id!r} 不在 {url} 的模型列表 {ids}"]
+    return []
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("path", nargs="?",
+                    default=os.path.join(
+                        os.environ.get("HERMES_HOME", os.path.expanduser("~/.hermes")),
+                        "config.yaml"))
+    ap.add_argument("--probe", action="store_true",
+                    help="请求 model.base_url + /models 验证模型已加载")
+    ap.add_argument("--profiles", action="store_true",
+                    help="只校验 host/hermes_profiles/*.yaml 的工具面 ACL")
+    ap.add_argument("--profile-dir", default=os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "host", "hermes_profiles"))
+    args = ap.parse_args()
+
+    if args.profiles:
+        errors = check_profiles(args.profile_dir)
+        if errors:
+            for err in errors:
+                print(f"FAIL {err}")
+            return 1
+        names = sorted(n for n in os.listdir(args.profile_dir)
+                       if n.endswith((".yaml", ".yml")))
+        print(f"HERMES_PROFILES_OK n={len(names)} tools={len(mcp_tool_names())}")
+        return 0
+
+    if not os.path.isfile(args.path):
+        print(f"FAIL 找不到配置: {args.path}", file=sys.stderr)
+        return 2
+    try:
+        with open(args.path, encoding="utf-8") as fh:
+            cfg = yaml.safe_load(fh)
+    except (OSError, yaml.YAMLError) as exc:
+        print(f"FAIL 解析配置失败: {exc}", file=sys.stderr)
+        return 2
+
+    errors = check_config(cfg)
+    if not errors and args.probe:
+        errors += probe(cfg)
+
+    if errors:
+        for err in errors:
+            print(f"FAIL {err}")
+        return 1
+    print(f"HERMES_CONFIG_OK {args.path}")
+    if args.probe:
+        print(f"HERMES_PROBE_OK {(cfg.get('model') or {}).get('default')}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

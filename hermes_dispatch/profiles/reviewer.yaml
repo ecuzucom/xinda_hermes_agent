@@ -1,0 +1,21 @@
+# Hermes 工具面 profile：评审（reviewer）
+# ------------------------------------------------------------
+# 用法: bash host/install_hermes.sh --profile reviewer
+#
+# 与 readonly 的差别只有一条：允许 `emergency_stop`。
+#   评审者要能在事故处置里“停车”，但**不需要**运动工具（drive/navigate/gimbal/
+#   arm/dog_pose）。给评审者运动工具会让“安全评审”与“执行”混在同一个身份里，
+#   这正是 team.yaml 里 `motion: emergency_stop_only` 想表达的意思。
+#
+# 边界：喷放永远不在工具面内；本文件不复制任何阈值。
+version: "1.0"
+role: reviewer
+description: 评审者（只读 + 急停），没有运动工具
+
+rosclaw:
+  tools:
+    include:
+      - robot_status
+      - fire_status
+      - safety_check
+      - emergency_stop

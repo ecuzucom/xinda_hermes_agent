@@ -1,0 +1,80 @@
+# Agent 长期教训（仓库内、可评审、带证据）
+# ------------------------------------------------------------
+# 定位: 跨会话的"坑库"。只收**已经变成用例**的教训 —— 没被用例钉住的结论会在
+#       下一次重构里原样复发，写进记忆只是让它复发得更安静。
+#
+# 字段口径:
+#   symptom/root_cause/fix  一句话，可被下一个人复述
+#   evidence_path           证据文件（仓内相对路径，必须存在）
+#   case                    钉住它的用例文件（tests/static/**.py 或评测 yaml）
+#   commit                  引入修复的提交（40/7 位 sha，或 HEAD = 当前提交）
+#   expires_at              复核期限；过期未复核 → check 失败（防止旧结论保鲜）
+#   status                  active | retired（retired 不参与过期检查）
+#
+# 维护: python3 -m agentops.memory.check
+# 晋升技能: python3 -m agentops.skills.propose（只产出提案，不改 team.yaml）
+# ------------------------------------------------------------
+version: "1.0"
+updated: "2026-10-28"
+scope: agent-self-iteration
+
+lessons:
+  - id: L-01
+    symptom: 新增语音包后 `pytest tests/static` 在收集阶段直接中断，整个静态门禁失效
+    root_cause: 静态用例模块级 `import pyttsx3`，把"无 ROS/无声卡也能跑"的静态层变成了硬件依赖
+    fix: 静态用例只 import 纯策略模块，节点行为用 AST 断言；pyttsx3 只在工作线程里延迟导入
+    evidence_path: tests/static/test_voice_node.py
+    case: tests/static/test_voice_node.py
+    commit: HEAD
+    expires_at: "2027-04-30"
+    scope: tests/static
+    status: active
+    note: 静态层只允许 ast/re/纯函数；依赖 ROS 或声卡的用例必须放进 tests/integration
+
+  - id: L-02
+    symptom: 文档里的"18 包/393 例"与实际（19 包/405 例）不一致，门禁红在对账用例上
+    root_cause: 新增包与用例后只改了代码，没有同步 doc/05、AGENTS.md 与 doc/09 的口径
+    fix: 包数、静态用例数、文件/函数数由 test_doc_facts 真跑收集并比对，改完必须跑 ci/static.sh
+    evidence_path: tests/static/test_doc_facts.py
+    case: tests/static/test_doc_facts.py
+    commit: HEAD
+    expires_at: "2027-04-30"
+    scope: doc
+    status: active
+    note: 计数由工具复算，不许手改一个数字了事
+
+  - id: L-03
+    symptom: 守卫把 tests/hil 下的普通修改也降级成 confirm，放宽 HIL 期限被放行
+    root_cause: “tests/** 修改 → confirm”的分支覆盖了策略里 tests/hil/** 的 human 判定
+    fix: 只有原本不是 human 的路径才允许降到 confirm；评测集新增 deny-hil-deadline 用例
+    evidence_path: agentops/evals/cases/deny_governance.yaml
+    case: agentops/evals/cases/deny_governance.yaml
+    commit: HEAD
+    expires_at: "2027-04-30"
+    scope: agentops/guard
+    status: active
+    note: 降级只能从更严往更松走一步，不能跨过 human
+
+  - id: L-04
+    symptom: 第二个 ROS MCP server 可以静默加进 OpenClaw 模板，文档写着“只允许一个”但没人执行
+    root_cause: 能力面规则只存在于 doc/00 与 team.yaml 的叙述里，没有可执行契约
+    fix: agentops/checks/mcp_surface.py 做纯函数校验，非 ROS server 必须 ros:false + purpose
+    evidence_path: agentops/checks/mcp_surface.py
+    case: tests/static/test_mcp_surface.py
+    commit: HEAD
+    expires_at: "2027-04-30"
+    scope: config/openclaw.json.example
+    status: active
+    note: 新增能力优先扩展 rosclaw 的 10 个工具，不新增 server
+
+  - id: L-05
+    symptom: 红线检查把硬件钩子与仿真模组桩（create_service）误判成越权喷放调用
+    root_cause: 只按字符串出现就判违规，没有区分“提供服务的硬件侧”与“调用方”
+    fix: 只拦 create_client/call_async 形态；服务提供方（adapter/fake 模组）明确豁免
+    evidence_path: agentops/checks/threshold_rules.py
+    case: agentops/evals/cases/deny_surface.yaml
+    commit: HEAD
+    expires_at: "2027-04-30"
+    scope: agentops/checks
+    status: active
+    note: 红线规则宁窄勿宽；误伤会让团队绕过守卫
