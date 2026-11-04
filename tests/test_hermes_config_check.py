@@ -3,7 +3,7 @@
 事故口径
     一条 gateway 会话（`agent:main:local:dm:local-f23ebe…`）用**同一个** `search_files`
     调用重试 1590 次、单 turn 连跑 448 分钟，只为一个不存在的路径
-    `Path not found: /tools/workspace/agentops_hub/state/inspect_robot_ws/tests`。
+    `Path not found: <ws>/agentops_hub/state/inspect_robot_ws/tests`。
     harness 每次都识别出「完全相同的失败」并发 `repeated_exact_failure_warning`，
     但默认值 `tool_loop_guardrails.hard_stop_enabled: false` 让它只警告不熔断。
 
