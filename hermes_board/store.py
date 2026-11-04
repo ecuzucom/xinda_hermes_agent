@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 from pathlib import Path
 from typing import Any, Iterable
@@ -87,6 +88,7 @@ CREATE INDEX IF NOT EXISTS idx_sessions_started ON sessions(started_at);
 CREATE TABLE IF NOT EXISTS tasks (
     task_id          TEXT PRIMARY KEY,
     session_key      TEXT,
+    session_id       TEXT,
     cli              TEXT,
     seq              INTEGER,
     instruction_digest TEXT,
@@ -116,6 +118,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     status_reason    TEXT,
     source_status    TEXT,
     error_detail     TEXT,
+    detail           TEXT,
     queued_at        TEXT,
     loop_count       INTEGER DEFAULT 0,
     num_turns        INTEGER DEFAULT 0,
@@ -392,14 +395,14 @@ SCHEMA_COLUMNS: dict[str, tuple[str, tuple[str, ...]]] = {
         "restored", "first_seen_at", "updated_at",
     )),
     "tasks": ("task_id", (
-        "task_id", "session_key", "cli", "seq", "instruction_digest",
+        "task_id", "session_key", "session_id", "cli", "seq", "instruction_digest",
         "instruction_head", "started_at", "ended_at", "duration_ms", "status",
         "error_type", "error_fingerprint", "needs_human", "input_tokens",
         "output_tokens", "tool_count", "model_count", "error_count",
         "continuation_count", "archived",
         # —— 八态状态机与事件流补齐的维度 ——
         "run_id", "turn_id", "origin", "project", "model", "provider", "title",
-        "status_reason", "source_status", "error_detail", "queued_at",
+        "status_reason", "source_status", "error_detail", "detail", "queued_at",
         "loop_count", "num_turns", "is_subagent", "permission_mode",
         "human_wait_ms", "tokens_before_compact", "exit_code",
         "tool_error_count", "model_error_count", "cache_read_tokens",
@@ -466,6 +469,12 @@ SCHEMA_COLUMNS: dict[str, tuple[str, tuple[str, ...]]] = {
     )),
 }
 
+# SCHEMA 拆成「表」与「索引」两段：init_db 需要在其间插入 ensure_columns，
+# 老库才能补完列再建引用新列的索引。索引行都在 SCHEMA 里独立成行，按行切即可。
+_IDX_RE = re.compile(r"^\s*CREATE\s+INDEX\b", re.I)
+_SCHEMA_INDEXES = "\n".join(l for l in SCHEMA.splitlines() if _IDX_RE.match(l))
+_SCHEMA_TABLES = "\n".join(l for l in SCHEMA.splitlines() if not _IDX_RE.match(l))
+
 
 def connect(db_path: Path | str | None = None) -> sqlite3.Connection:
     """打开（必要时创建）看板库。"""
@@ -493,8 +502,11 @@ def ensure_columns(conn: sqlite3.Connection) -> list[str]:
 
 
 def init_db(conn: sqlite3.Connection) -> None:
-    conn.executescript(SCHEMA)
+    # 老库升级的顺序敏感：SCHEMA 里索引引用新列（如 tool_calls.repeat_count），
+    # 必须先建表、差量补列，再建索引，否则 executescript 整体炸掉、采集被锁死
+    conn.executescript(_SCHEMA_TABLES)
     ensure_columns(conn)
+    conn.executescript(_SCHEMA_INDEXES)
     conn.commit()
 
 

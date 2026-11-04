@@ -51,7 +51,8 @@ border-left:1px solid var(--line);transition:right .2s;padding:16px;overflow:aut
 <select id="fCli"><option value="">全部 CLI</option></select>
 <select id="fStatus"><option value="">全部状态</option>
 <option>success</option><option>failed</option><option>timeout</option>
-<option>interrupted</option><option>awaiting_human</option></select>
+<option>interrupted</option><option>awaiting_human</option>
+<option>quota_limited</option></select>
 <input id="fSince" placeholder="since 2026-11-01">
 </div></header>
 <main>
@@ -67,7 +68,8 @@ border-left:1px solid var(--line);transition:right .2s;padding:16px;overflow:aut
 <script>
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const cls={success:'ok',failed:'bad',timeout:'bad',interrupted:'warn',awaiting_human:'warn',
+const cls={success:'ok',failed:'bad',timeout:'bad',quota_limited:'bad',
+interrupted:'warn',awaiting_human:'warn',
 running:'acc',queued:'dim'};
 async function jget(u){const r=await fetch(u);return r.json()}
 function tbl(cols,rows,onclick){

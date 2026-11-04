@@ -14,6 +14,12 @@ from ..util import digest, head, norm_ts, safe_text
 # 工具类别归一（看板按类别聚合，不按各家原始名字）
 TOOL_KINDS = ("shell", "file", "edit", "browser", "mcp", "skill", "other")
 
+# 事件类别归一。前四种是转录型源（jsonl 会话）就能给出的；后五种只有事件流源
+# （segments：qoder-cn / oagent 的遥测 JSONL）才有，用来支撑权限等待、上下文压缩、
+# 循环不收敛这类深挖分析。
+EVENT_KINDS = ("message", "model_change", "model_request", "tool_call", "tool_result",
+               "permission", "compression", "lifecycle", "error")
+
 _TOOL_KIND_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("shell", ("exec", "shell", "bash", "terminal", "run_command", "command",
                "execute_code", "process", "powershell", "sh")),
@@ -40,10 +46,14 @@ def tool_kind(name: str) -> str:
 
 @dataclass
 class Event:
-    """一条归一事件。"""
+    """一条归一事件。
+
+    前 13 个字段是转录型源（各家会话 jsonl）就能填满的最小集；`seq` 之后是事件流源
+    （segments）才有的关联维度与细节袋。派生层对两类源用同一套代码，缺的字段留空即可。
+    """
     ts: str = ""
     role: str = ""            # user | assistant | tool | meta
-    kind: str = "message"     # message | model_change | tool_call | tool_result
+    kind: str = "message"     # 取值见 EVENT_KINDS
     text: str = ""
     model: str = ""
     provider: str = ""
@@ -53,7 +63,36 @@ class Event:
     finish_reason: str = ""
     is_error: bool = False
     error_text: str = ""
-    tool: dict | None = None  # {id,name,kind,input_digest,input_head,output_digest,exit_code,duration_ms}
+    # {id,name,kind,input_digest,input_head,output_digest,exit_code,duration_ms}
+    # 事件流源还会补：status,aborted,input_bytes,output_chars,output_bytes,err_text,
+    #                 cwd,shell_type,is_mcp,finished_at
+    tool: dict | None = None
+
+    # —— 事件流源（segments）的关联维度：精确切轮与工具链归并就靠这四个 id ——
+    seq: int | None = None
+    level: str = ""           # info | warn | error
+    type: str = ""            # 原始事件类型，如 tool.execution.finished
+    turn_id: str = ""
+    loop_id: str = ""
+    request_id: str = ""
+    call_ref: str = ""        # tool_call_id
+    status_code: int | None = None
+    duration_ms: int | None = None
+    # 结构化细节袋，按事件类型取用（派生层不做文本正则，只读这里的键）：
+    #   model.response.completed  {stop_reason,cache_read,cache_write,attempt,truncated,
+    #                              empty_body,endpoint,remote}
+    #   model.request.*           {request_index,request_message_count,tool_schema_count,
+    #                              max_attempts,retryable,will_retry,aborted,error_code,
+    #                              error_message,error_chain}
+    #     error_chain 是根因链留档，**不参与归因**：归因只看 error_text（顶层文案），
+    #     否则链条末端的 ETIMEOUT 会把网络故障判成任务超时。
+    #   loop.iteration.finished   {reason,tool_use_count,error_tool_result_count}
+    #   turn.finished             {reason,num_turns,answer}
+    #   compression.progress      {stage,trigger,tokens_before}
+    req: dict | None = None
+    # 权限细节：{ask,tool_name,source,allowed,behavior,wait_ms}
+    # requested 只有 ask/tool_name（source/allowed 要等 resolved 才有），配对靠 call_ref。
+    perm: dict | None = None
 
     def to_row(self) -> dict:
         return {
@@ -70,12 +109,27 @@ class Event:
             "is_error": self.is_error,
             "error_text": self.error_text,
             "tool": self.tool,
+            "seq": self.seq,
+            "level": self.level,
+            "type": self.type,
+            "turn_id": self.turn_id,
+            "loop_id": self.loop_id,
+            "request_id": self.request_id,
+            "call_ref": self.call_ref,
+            "status_code": self.status_code,
+            "duration_ms": self.duration_ms,
+            "req": self.req,
+            "perm": self.perm,
         }
 
 
 @dataclass
 class SessionDoc:
-    """一个会话的归一结果。"""
+    """一个会话的归一结果。
+
+    对事件流源，一个 run 文件 = 一个 SessionDoc（`run_id` 落到列里，`session_id`
+    用来把同一会话的多个 run 归组）——这样一个文件的解析结果自洽，不需要跨文件聚合。
+    """
     session_key: str
     cli: str
     source_ref: str = ""
@@ -92,6 +146,19 @@ class SessionDoc:
     tokens: dict = field(default_factory=dict)
     cost_usd: float | None = None
     events: list[Event] = field(default_factory=list)
+    # —— 事件流源补齐的会话维度 ——
+    provider: str = ""
+    session_id: str = ""
+    run_id: str = ""
+    permission_mode: str = ""
+    cli_version: str = ""
+    ctx_len: int | None = None
+    is_subagent: bool = False
+    restored: bool = False
+    last_event_at: str = ""
+    prompt_summary: str = ""
+    output_summary: str = ""
+    tool_trace: str = ""
 
     def to_row(self) -> dict:
         return {
@@ -110,6 +177,18 @@ class SessionDoc:
             "counts": self.counts,
             "tokens": self.tokens,
             "cost_usd": self.cost_usd,
+            "provider": self.provider,
+            "session_id": self.session_id,
+            "run_id": self.run_id,
+            "permission_mode": self.permission_mode,
+            "cli_version": self.cli_version,
+            "ctx_len": self.ctx_len,
+            "is_subagent": self.is_subagent,
+            "restored": self.restored,
+            "last_event_at": self.last_event_at,
+            "prompt_summary": self.prompt_summary,
+            "output_summary": self.output_summary,
+            "tool_trace": self.tool_trace,
         }
 
 
@@ -154,10 +233,30 @@ def extract_context_window(obj: Any) -> int | None:
 
 def tool_event(name: str, call_id: str = "", inputs: Any = None, outputs: Any = None,
                is_error: bool = False, exit_code: int | None = None,
-               duration_ms: int | None = None, ts: str = "") -> Event:
-    """构造一条工具调用/结果事件（入参出参只留指纹与短摘要）。"""
+               duration_ms: int | None = None, ts: str = "",
+               extra: dict | None = None) -> Event:
+    """构造一条工具调用/结果事件（入参出参只留指纹与短摘要）。
+
+    `extra` 直接并进 tool 字典，给事件流源补 status/aborted/output_chars/cwd/
+    shell_type/is_mcp/finished_at 这类细节——派生层按需取，取不到就是 None。
+    """
     in_text = inputs if isinstance(inputs, str) else ("" if inputs is None else str(inputs))
     out_text = outputs if isinstance(outputs, str) else ("" if outputs is None else str(outputs))
+    tool = {
+        "id": str(call_id or "")[:64],
+        "name": name or "unknown",
+        "kind": tool_kind(name),
+        "input_digest": digest(in_text) if in_text else "",
+        "input_head": head(in_text, 160),
+        "output_digest": digest(out_text) if out_text else "",
+        "exit_code": exit_code,
+        "duration_ms": duration_ms,
+        # 体量默认按已截断文本算：够做「大输出」判定，又不假装知道原始字节数
+        "input_bytes": len(in_text.encode("utf-8", "replace")) if in_text else None,
+        "output_chars": len(out_text) if out_text else None,
+    }
+    if extra:
+        tool.update(extra)
     return Event(
         ts=ts,
         role="tool",
@@ -165,16 +264,9 @@ def tool_event(name: str, call_id: str = "", inputs: Any = None, outputs: Any = 
         text=head(out_text, 200),
         is_error=bool(is_error),
         error_text=head(out_text, 200) if is_error else "",
-        tool={
-            "id": str(call_id or "")[:64],
-            "name": name or "unknown",
-            "kind": tool_kind(name),
-            "input_digest": digest(in_text) if in_text else "",
-            "input_head": head(in_text, 160),
-            "output_digest": digest(out_text) if out_text else "",
-            "exit_code": exit_code,
-            "duration_ms": duration_ms,
-        },
+        duration_ms=duration_ms,
+        call_ref=str(call_id or "")[:64],
+        tool=tool,
     )
 
 

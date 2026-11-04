@@ -1,13 +1,15 @@
 """指标聚合：任务数/成功率/失败率/耗时分布/当前运行/失败 TopN/模型与 CLI 用量。
 
 全部是纯 SQL（sqlite stdlib），可按 cli/model/project/since/status 筛选。
+
+率的分母只算终态（errors.TERMINAL_STATUSES），与 states.rollup 同口径：把排队中/
+运行中/等待人工这些在制品算进分母，成功率会随队列长度漂移。quota_limited、
+interrupted 同样是失败，不得掉出失败统计。
 """
 from __future__ import annotations
 
+from .errors import TERMINAL_SQL
 from .store import fetch_all
-
-TASK_STATUSES = ("queued", "running", "awaiting_human", "success",
-                 "failed", "interrupted", "timeout", "quota")
 
 
 def _where(filters: dict) -> tuple[str, list]:
@@ -32,18 +34,21 @@ def kpi(conn, filters: dict | None = None) -> dict:
         conn,
         f"""SELECT COUNT(*) AS tasks,
                SUM(CASE WHEN status='success' THEN 1 ELSE 0 END) AS ok,
-               SUM(CASE WHEN status IN ('failed','timeout') THEN 1 ELSE 0 END) AS fail,
+               SUM(CASE WHEN status IN {TERMINAL_SQL} THEN 1 ELSE 0 END) AS terminal,
+               SUM(CASE WHEN status IN {TERMINAL_SQL}
+                        AND status <> 'success' THEN 1 ELSE 0 END) AS fail,
                SUM(CASE WHEN status IN ('running','queued','awaiting_human') THEN 1 ELSE 0 END) AS active,
                AVG(duration_ms) AS avg_ms, MAX(duration_ms) AS max_ms
         FROM tasks WHERE 1=1{where}""", params)[0]
-    total = row["tasks"] or 0
+    terminal = row["terminal"] or 0
     out = {
-        "tasks": total,
+        "tasks": row["tasks"] or 0,
         "success": row["ok"] or 0,
         "failed": row["fail"] or 0,
         "active": row["active"] or 0,
-        "success_rate": round((row["ok"] or 0) / total, 4) if total else None,
-        "failure_rate": round((row["fail"] or 0) / total, 4) if total else None,
+        "terminal": terminal,
+        "success_rate": round((row["ok"] or 0) / terminal, 4) if terminal else None,
+        "failure_rate": round((row["fail"] or 0) / terminal, 4) if terminal else None,
         "avg_duration_ms": int(row["avg_ms"]) if row["avg_ms"] else None,
         "max_duration_ms": row["max_ms"],
     }
@@ -55,7 +60,8 @@ def kpi(conn, filters: dict | None = None) -> dict:
     # 失败 TopN（按 error_type）
     out["failure_top"] = fetch_all(
         conn, f"""SELECT error_type, COUNT(*) n FROM tasks
-        WHERE status IN ('failed','timeout') AND error_type != ''{where}
+        WHERE status IN {TERMINAL_SQL} AND status <> 'success'
+        AND error_type != ''{where}
         GROUP BY error_type ORDER BY n DESC LIMIT 10""", params)
     # 模型调用次数（本地/云端分列）
     out["model_usage"] = fetch_all(
@@ -85,9 +91,10 @@ def kpi(conn, filters: dict | None = None) -> dict:
 
 def daily_trend(conn, days: int = 14) -> list[dict]:
     return fetch_all(
-        conn, """SELECT substr(started_at,1,10) d,
+        conn, f"""SELECT substr(started_at,1,10) d,
                  COUNT(*) tasks,
                  SUM(CASE WHEN status='success' THEN 1 ELSE 0 END) ok,
-                 SUM(CASE WHEN status IN ('failed','timeout') THEN 1 ELSE 0 END) fail
+                 SUM(CASE WHEN status IN {TERMINAL_SQL}
+                          AND status <> 'success' THEN 1 ELSE 0 END) fail
                  FROM tasks WHERE started_at >= date('now', ?) AND length(started_at) >= 10
                  GROUP BY d ORDER BY d""", (f"-{days} days",))

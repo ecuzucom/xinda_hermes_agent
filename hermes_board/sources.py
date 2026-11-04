@@ -1,4 +1,4 @@
-"""只读源发现：定位六套 CLI 的会话存储，增量指纹。
+"""只读源发现：定位各套 CLI 的会话/任务存储，增量指纹。
 
 三条硬规则：
 1. **只读**：本模块只做 `stat`/`read`，不创建、不改写、不删除源文件。
@@ -25,7 +25,7 @@ DAY = 86400
 ARCHIVED_MARKERS = (".jsonl.deleted.", ".jsonl.reset.", ".deleted.", ".reset.",
                     ".bak", ".archive", ".jsonl.archived.")
 
-# kind: jsonl | sqlite；shape: 交给 adapters 里的哪个解析器
+# kind: jsonl | json | sqlite；shape: 交给 adapters 里的哪个解析器
 SOURCES: dict[str, dict] = {
     "hermes": {
         "roots": [HOME / ".hermes"],
@@ -62,6 +62,30 @@ SOURCES: dict[str, dict] = {
         "kind": "jsonl",
         "shape": "qoder",
         "label": "Qoder-CN",
+    },
+    # 事件流源：带 turn_id/loop_id/request_id/tool_call_id 四个关联 id 与权限、
+    # 压缩、重试等过程信号。八态与工具链深挖靠它，转录型源给不出这个精度。
+    "qoder-segments": {
+        "roots": [HOME / ".qoder-cn/logs/sessions"],
+        "glob": "*/*/segments/*.jsonl",
+        "kind": "jsonl",
+        "shape": "segments",
+        "label": "Qoder-CN 事件流",
+    },
+    "oagent": {
+        "roots": [HOME / ".oagent/logs/sessions"],
+        "glob": "*/*/segments/*.jsonl",
+        "kind": "jsonl",
+        "shape": "segments",
+        "label": "OAgent（本机 Ollama）",
+    },
+    # 规划态任务清单：给出「排队中」与依赖关系，与 segments 的执行态互补
+    "qoder-plan": {
+        "roots": [HOME / ".qoder-cn/tasks"],
+        "glob": "*/[0-9]*.json",
+        "kind": "json",
+        "shape": "plan",
+        "label": "Qoder-CN 任务清单",
     },
     "opencode": {
         "roots": [HOME / ".local/state/opencode"],

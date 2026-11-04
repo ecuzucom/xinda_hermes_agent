@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import re
 import sqlite3
 import sys
 from pathlib import Path
@@ -133,6 +134,57 @@ def test_legacy_db_upgrades_in_place_without_losing_rows(tmp_path):
     conn.close()
 
 
+def test_legacy_db_with_old_tool_calls_table_upgrades_in_place(tmp_path):
+    """老库的 tool_calls 没有 repeat_count 等新列：init_db 必须「先建表 → 补列 →
+    再建索引」。顺序颠倒时 CREATE INDEX ... ON tool_calls(repeat_count) 抢在补列前，
+    老库直接 OperationalError，看门狗/采集全被锁死（2026-11-04 实测炸于真库）。"""
+    path = tmp_path / "legacy2.db"
+    conn = sqlite3.connect(str(path))
+    conn.row_factory = sqlite3.Row
+    conn.executescript("""
+    CREATE TABLE tool_calls (
+        call_id      TEXT PRIMARY KEY,
+        task_id      TEXT,
+        session_key  TEXT,
+        cli          TEXT,
+        tool_name    TEXT,
+        tool_kind    TEXT,
+        input_digest TEXT,
+        input_head   TEXT,
+        output_digest TEXT,
+        exit_code    INTEGER,
+        duration_ms  INTEGER,
+        is_error     INTEGER DEFAULT 0,
+        error_type   TEXT,
+        ts           TEXT
+    );
+    """)
+    conn.execute("INSERT INTO tool_calls (call_id, task_id, cli, tool_name, ts)"
+                 " VALUES ('old-1','t1','codex','Bash','2026-01-01T00:00:00')")
+    conn.commit()
+    conn.close()
+
+    conn = store.connect(path)
+    store.init_db(conn)  # 修复前这一步抛 no such column: repeat_count
+    cols = _columns(conn, "tool_calls")
+    assert "repeat_count" in cols and "related_to_outcome" in cols
+    row = store.fetch_one(conn, "SELECT * FROM tool_calls WHERE call_id='old-1'")
+    assert row is not None and row["tool_name"] == "Bash"
+    # 索引补齐后，状态收口层要真能写到这些列
+    from hermes_board import states
+    states.mark_repeats(conn)
+    conn.close()
+
+
+def test_schema_split_tables_indexes_is_complete():
+    """SCHEMA 拆两段供 init_db 排序用：拆漏一条索引 = 查询悄悄退化成全表扫。"""
+    assert "CREATE INDEX" not in store._SCHEMA_TABLES
+    ddl_idx = len(re.findall(r"^\s*CREATE\s+INDEX", store.SCHEMA, re.M | re.I))
+    split_idx = len(re.findall(r"^\s*CREATE\s+INDEX", store._SCHEMA_INDEXES, re.M | re.I))
+    assert ddl_idx == split_idx > 0
+    assert set(store._SCHEMA_TABLES) | set(store._SCHEMA_INDEXES) <= set(store.SCHEMA)
+
+
 def test_upsert_skips_missing_pk_and_ignores_unknown_columns(tmp_path):
     """通用 upsert：主键缺失即跳过；适配器多给的键不会把整轮采集炸在 SQL 上。"""
     conn = store.connect(tmp_path / "u.db")
@@ -244,3 +296,27 @@ def test_terminal_statuses_are_a_subset_and_sql_matches():
 def test_status_label_covers_all_states_plus_unknown():
     assert set(errors.STATUS_LABEL) == set(errors.TASK_STATUSES) | {"unknown"}
     assert all(v for v in errors.STATUS_LABEL.values())
+
+
+def test_error_kinds_map_onto_the_seven_issue_categories():
+    """细类归因（errors）与七类问题域（issues）必须同口径，否则同一错误两处分类打架。"""
+    from hermes_board.issues import CATALOG_KEYS
+
+    kinds = {k for k, _ in errors.ERROR_KINDS}
+    assert kinds == set(errors.KIND_CATEGORY), "有归因类别没登记七类映射"
+    assert set(errors.KIND_CATEGORY.values()) <= set(CATALOG_KEYS)
+    assert errors.UNKNOWN_CATEGORY in CATALOG_KEYS
+    # 未登记的归因名走兜底，不许抛
+    assert errors.category_of("something_new") == errors.UNKNOWN_CATEGORY
+    assert errors.category_of("") == errors.UNKNOWN_CATEGORY
+
+
+def test_every_attribution_rule_names_a_real_catalog_category():
+    """issues 规则表里的类别写错一个字，那条问题就会落进看板不认识的桶。"""
+    from hermes_board.issues import CATALOG_KEYS, _ATTRIBUTION
+
+    assert {cat for cat, *_ in _ATTRIBUTION} <= set(CATALOG_KEYS)
+    for _cat, pat, title, suggestion, priority in _ATTRIBUTION:
+        assert title and suggestion, "问题条目缺标题或建议就等于没给出可执行动作"
+        assert priority in ("low", "medium", "high")
+        assert pat.pattern

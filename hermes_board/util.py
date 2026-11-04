@@ -1,12 +1,15 @@
 """基础工具：时间归一、摘要指纹、密钥脱敏、原子写。
 
-脱敏与摘要的分工（重要）：
+入库文本要过三道，各管一件事：
 - **脱敏**只保证"值不外泄"：命中的密钥替换成 `[REDACTED_*]`。
+- **抹现场**保证"本机拓扑与账号名不外泄"：绝对路径换成 `~/`/`<ws>/`，账号名换成
+  `<user>`。这一道是开源发布的前提——库里带本机账号名的报告一旦推出去就收不回。
 - **摘要**保证"原文不进库"：入库的只有 sha1 指纹 + 截断后的短摘要文本。
-两者一起用，任何一条链路（DB / 报告 / 导出）都不会带回真实密钥或大段会话原文。
+三者一起用，任何一条链路（DB / 报告 / 导出）都不会带回真实密钥、本机现场或大段原文。
 """
 from __future__ import annotations
 
+import getpass
 import hashlib
 import json
 import os
@@ -34,7 +37,59 @@ _PATH_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"/(?:tools|mnt|opt/work|workspace|srv|var/lib)/[\w.\-]+/"), "<ws>/"),
 )
 
+# ── 本机账号名 ──────────────────────────────────────────────────────
+# 门槛与 scripts/check_privacy.py 的 build_username_rule 同源：太短或是通用词就
+# 不当账号名。放松这条会把正文里的 user / admin 全抹成占位符，数据可用性归零，
+# 发布闸也会到处误报；两边判定不一致则会出现「闸说干净、库里带名」的分裂——
+# tests/test_board.py 有一条用例专门拿同一批候选喂两边。
+_GENERIC_USERNAMES = frozenset({"root", "user", "admin"})
+_MIN_USERNAME_LEN = 3
+USER_PLACEHOLDER = "<user>"
+
 MAX_TEXT = 4000
+
+
+def detect_usernames(candidates: Iterable[str | None]) -> tuple[str, ...]:
+    """从候选里挑出真能标识到本机某个人的账号名（去重、保序）。"""
+    out: list[str] = []
+    for raw in candidates:
+        name = (raw or "").strip()
+        if len(name) < _MIN_USERNAME_LEN or name.lower() in _GENERIC_USERNAMES:
+            continue
+        if name not in out:
+            out.append(name)
+    return tuple(out)
+
+
+def _local_candidates() -> list[str]:
+    """拿本机账号名的几条路都试一遍，因为它们各自都会失效：容器里常没有 $USER，
+    getpass 在 uid 对不上 /etc/passwd 时抛异常，而 $HOME 通常还在。"""
+    names = [os.environ.get("USER"), os.environ.get("LOGNAME")]
+    try:
+        names.append(getpass.getuser())
+    except Exception:
+        pass
+    home = (os.environ.get("HOME") or os.path.expanduser("~")).rstrip("/")
+    if home:
+        names.append(os.path.basename(home))
+    return [n for n in names if n]
+
+
+LOCAL_USERNAMES: tuple[str, ...] = detect_usernames(_local_candidates())
+
+
+def username_patterns(names: Iterable[str] = LOCAL_USERNAMES
+                      ) -> tuple[re.Pattern[str], ...]:
+    """账号名 → 词边界正则。
+
+    边界用 `\\b`，不照搬发布闸的 `(?<![\\w.-])`：qoder 的 project_id 是
+    `-home-<账号>` 短横线形态，把 `-`/`.` 排除在边界外就正好漏掉这一类，
+    而它恰恰是落库最多的一种（会一路穿到 rollup / 报告 / CSV / Web）。
+    """
+    return tuple(re.compile(r"(?i)\b" + re.escape(n) + r"\b") for n in names if n)
+
+
+_USERNAME_PATTERNS = username_patterns()
 
 
 def redact(text: Any) -> str:
@@ -46,15 +101,21 @@ def redact(text: Any) -> str:
 
 
 def scrub_paths(text: str) -> str:
-    """抹掉本机绝对路径拓扑（只留相对结构），用于入库摘要与报告。"""
+    """抹掉本机现场信息：绝对路径拓扑 + 账号名，只留相对结构与占位符。
+
+    先路径后账号名：`/home/<账号>/x` 被路径规则整体换成 `~/x`，账号名压根不参与
+    匹配；剩下的短横线 slug、主机名、邮箱、无尾斜杠的家目录再交给账号名规则兜。
+    """
     out = text or ""
     for pat, repl in _PATH_PATTERNS:
         out = pat.sub(repl, out)
+    for pat in _USERNAME_PATTERNS:
+        out = pat.sub(USER_PLACEHOLDER, out)
     return out
 
 
 def safe_text(text: Any, limit: int = MAX_TEXT) -> str:
-    """入库用文本：脱敏 → 抹路径 → 截断。"""
+    """入库用文本：脱敏 → 抹现场 → 截断。"""
     out = scrub_paths(redact(text))
     if len(out) > limit:
         out = out[:limit] + "…"

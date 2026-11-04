@@ -10,6 +10,8 @@ import sqlite3
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from hermes_board import sources as src
@@ -86,7 +88,10 @@ def test_codex_adapter_and_derive(tmp_path):
     # 两条 user 消息 → 两个任务轮
     assert len(out["tasks"]) == 2
     t1 = out["tasks"][0]
-    assert t1["status"] == "failed" and t1["error_type"] == "rate_limited"
+    # 同一轮里既有 BUILD FAILURE（missing_dependency）又有 429（quota_limited）：
+    # 状态记 failed 而不是 quota_limited，否则真正的构建缺陷会被配额噪声盖住。
+    assert t1["status"] == "failed" and t1["error_type"] == "quota_limited"
+    assert t1["tool_error_count"] == 1 and t1["model_error_count"] == 0
     assert t1["tool_count"] == 1
     tc = out["tool_calls"][0]
     assert tc["exit_code"] == 1 and tc["is_error"] == 1
@@ -111,6 +116,85 @@ def test_redaction_never_leaks_secret():
     assert "hunter22xyz" not in text
     assert "SuperSecret12345" not in text
     assert "[REDACTED" in text
+
+
+# ── 本机账号名脱敏（发布前必须过的那一类隐私）───────────────────────
+
+
+@pytest.fixture
+def fake_user(monkeypatch):
+    """把运行期账号名换成合成值：用例不依赖跑测试的那台机器叫什么。
+
+    合成名与下面的路径/主机名一律**运行期拼接**，源码里不出现连续可被正则吃掉的
+    串——本仓的隐私闸会扫 tests/ 自己（口径同 test_scanners.py）。
+    """
+    from hermes_board import util
+    name = "zhang" + "san"
+    monkeypatch.setattr(util, "LOCAL_USERNAMES", (name,))
+    monkeypatch.setattr(util, "_USERNAME_PATTERNS", util.username_patterns((name,)))
+    return name
+
+
+def test_dash_slug_project_id_does_not_carry_the_username(fake_user):
+    """qoder 的 project_id 是 `-home-<账号>` 短横线形态：斜杠路径规则吃不到它，
+    账号名会一路穿到 sessions.project → rollup → 报告 / CSV / Web 看板。"""
+    slug = "-home-" + fake_user
+    assert safe_text(slug) == "-home-<user>"
+    assert safe_text(slug + "-agent-cli-audit") == "-home-<user>-agent-cli-audit"
+
+
+def test_scrub_covers_the_other_places_a_username_shows_up(fake_user):
+    home = "/" + "home" + "/" + fake_user
+    host = "build." + fake_user + "." + "internal"
+    ws = "/" + "tools" + "/workspace/proj"
+    # 无尾斜杠的家目录（路径规则要求尾斜杠，兜不住）
+    assert safe_text(home) == "/" + "home" + "/<user>"
+    # 有尾斜杠的先被路径规则吃掉，账号名不该留下
+    assert safe_text(home + "/proj") == "~/proj"
+    # 主机名 / 邮箱形态：`.` 也算词边界
+    assert safe_text("deploy@" + host) == "deploy@build.<user>." + "internal"
+    # 工作根路径规则照旧生效
+    assert safe_text(ws) == "<ws>/proj"
+
+
+def test_generic_words_are_not_treated_as_usernames():
+    """门槛太松会把正文里的 user/admin 全抹成占位符——数据可用性直接归零。"""
+    from hermes_board import util
+    assert util.detect_usernames(["root", "user", "admin", "ab", ""]) == ()
+    real = ["zhang" + "san", "zhang" + "san", "li" + "si"]
+    assert util.detect_usernames(real) == ("zhang" + "san", "li" + "si")
+    # 大小写不该绕过：账号名在文案里常被首字母大写
+    assert util.detect_usernames(["Root", "USER"]) == ()
+
+
+def test_the_real_local_username_never_survives_safe_text():
+    """拿本机真账号名跑一遍：这条用例在真实泄露发生的那台机器上才会红。"""
+    from hermes_board import util
+    names = util.LOCAL_USERNAMES
+    if not names:
+        pytest.skip("本机没检出可用账号名")
+    for name in names:
+        for shape in (name, f"-home-{name}", f"/{name}", f"{name}@build-01"):
+            out = safe_text(shape)
+            assert name.lower() not in out.lower(), f"{shape!r} 脱敏后仍带账号名"
+
+
+def test_runtime_scrub_and_release_gate_agree_on_what_counts_as_a_username():
+    """util 与 scripts/check_privacy.py 各判一套门槛时，会出现「闸说干净、库里带名」
+    （或反之）的分裂。这里用同一批候选喂两边，钉住判定一致。"""
+    import importlib.util as ilu
+    from hermes_board import util
+    path = Path(__file__).resolve().parent.parent / "scripts" / "check_privacy.py"
+    spec = ilu.spec_from_file_location("sc_check_privacy", path)
+    mod = ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    candidates = ["root", "user", "admin", "ab", "", "zhangsan", "lisi"]
+    rules = mod.build_username_rule(candidates)
+    flagged = {n for n in candidates
+               if n and any(p.search(f"x {n} x") for _name, p in rules)}
+    assert flagged == {"zhangsan", "lisi"}, "门禁侧的账号名判定变了，需同步 util"
+    assert util.detect_usernames(candidates) == ("zhangsan", "lisi")
 
 
 # ── 集成：ingest → analyze → report ─────────────────────────────────

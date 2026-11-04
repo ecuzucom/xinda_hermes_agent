@@ -1,19 +1,61 @@
 """采集编排：sources 发现 → adapters 解析 → derive 派生 → store 落库。
 
+两类源走两条路（见 adapters/__init__.py 的两个契约）：
+- **会话型**（PARSERS）→ SessionDoc → derive → tasks/tool_calls/model_calls/events；
+- **任务清单型**（TASK_PARSERS）→ 直接产出 tasks 行（origin='plan'），不经 derive，
+  因为一张任务卡不是一个会话，硬套 SessionDoc 会让会话列表被规划态污染。
+
 增量口径：以 `SourceFile.fingerprint`（大小+mtime+头4KB）判重，未变化的源跳过。
 安全口径：全过程对源只读；入库文本一律经过 safe_text（脱敏+抹路径+截断）。
 """
 from __future__ import annotations
 
-import time
 from typing import Callable
 
 from . import sources
-from .adapters import PARSERS
+from .adapters import PARSERS, TASK_PARSERS
 from .derive import derive
-from .store import (already_ingested, init_db, mark_ingested, upsert_model_call,
-                    upsert_session, upsert_task, upsert_tool_call)
-from .util import now_iso, safe_text
+from .store import (already_ingested, fetch_one, init_db, mark_ingested, upsert,
+                    upsert_event, upsert_model_call, upsert_session, upsert_task,
+                    upsert_tool_call)
+from .util import now_iso, parse_ts, safe_text
+
+# counts 里的过程计数 → sessions 表的列名（事件流源才填得出）
+_COUNT_COLUMNS = (("turns", "n_turns"), ("loops", "n_loops"), ("tool_errors", "n_tool_err"),
+                  ("model_fails", "n_model_fail"), ("permissions", "n_permission"),
+                  ("human_permissions", "n_human_permission"))
+
+
+def _session_row(conn, doc, stamp: str) -> dict:
+    """SessionDoc → sessions 行：counts/tokens 摊平成列，补齐事件流维度。"""
+    row = doc.to_row()
+    for key in ("title", "cwd", "project", "prompt_summary", "output_summary",
+                "tool_trace"):
+        row[key] = safe_text(row.get(key), 300 if key == "tool_trace" else 200)
+    counts = row.pop("counts", {}) or {}
+    tokens = row.pop("tokens", {}) or {}
+    row["message_count"] = counts.get("events", 0)
+    row["tool_call_count"] = counts.get("tool_calls", 0)
+    row["api_call_count"] = counts.get("api_calls", 0)
+    row["input_tokens"] = tokens.get("input", 0)
+    row["output_tokens"] = tokens.get("output", 0)
+    row["cache_read_tokens"] = tokens.get("cache_read", 0)
+    row["reasoning_tokens"] = tokens.get("reasoning", 0)
+    row["compression_count"] = counts.get("compressions", 0)
+    row["data_completeness"] = counts.get("data_completeness", "")
+    for src_key, col in _COUNT_COLUMNS:
+        row[col] = counts.get(src_key, 0)
+    started, ended = row.get("started_at") or "", row.get("ended_at") or ""
+    if started and ended >= started:
+        a, b = parse_ts(started), parse_ts(ended)
+        row["duration_ms"] = int((b - a) * 1000) if b >= a > 0 else None
+    # first_seen_at 是「看板第一次见到这个会话」，重采不得覆盖
+    prev = fetch_one(conn, "SELECT first_seen_at FROM sessions WHERE session_key=?",
+                     (row["session_key"],))
+    row["first_seen_at"] = (prev or {}).get("first_seen_at") or stamp
+    row["ingested_at"] = stamp
+    row["updated_at"] = stamp
+    return row
 
 
 def run_ingest(conn, clis: list[str] | None = None, since_days: int = 0,
@@ -31,12 +73,29 @@ def run_ingest(conn, clis: list[str] | None = None, since_days: int = 0,
     say(f"discover: {budget['files']} files / {budget['mb']} MB "
         f"(oversized={budget['oversized']})")
 
-    stats = {"files": 0, "skipped": 0, "sessions": 0, "tasks": 0,
-             "tool_calls": 0, "model_calls": 0, "parse_errors": 0}
+    stats = {"files": 0, "skipped": 0, "sessions": 0, "tasks": 0, "plan_tasks": 0,
+             "tool_calls": 0, "model_calls": 0, "events": 0, "parse_errors": 0}
+    stamp = now_iso()
     for sf in files:
         if not force and already_ingested(conn, sf.ref, sf.fingerprint):
             stats["skipped"] += 1
             continue
+
+        # 任务清单型源：直接落 tasks，不进 derive
+        task_parser = TASK_PARSERS.get(sf.shape)
+        if task_parser is not None:
+            try:
+                rows = task_parser(sf.path, cli=sf.cli)
+            except Exception as exc:  # noqa: BLE001 - 单源失败不该中断整轮采集
+                stats["parse_errors"] += 1
+                say(f"parse_fail: {sf.ref} -> {type(exc).__name__}: {safe_text(exc, 120)}")
+                continue
+            for trow in rows:
+                stats["plan_tasks"] += upsert(conn, "tasks", trow)
+            mark_ingested(conn, sf.ref, sf.cli, sf.fingerprint, len(rows))
+            stats["files"] += 1
+            continue
+
         parser = PARSERS.get(sf.shape)
         if parser is None:
             stats["parse_errors"] += 1
@@ -49,23 +108,7 @@ def run_ingest(conn, clis: list[str] | None = None, since_days: int = 0,
             continue
         for doc in docs:
             doc.archived = doc.archived or sf.archived
-            row = doc.to_row()
-            row["title"] = safe_text(row.get("title"), 200)
-            row["cwd"] = safe_text(row.get("cwd"), 200)
-            row["project"] = safe_text(row.get("project"), 200)
-            counts = row.pop("counts", {}) or {}
-            tokens = row.pop("tokens", {}) or {}
-            row["message_count"] = counts.get("events", row.get("message_count") or 0)
-            row["tool_call_count"] = counts.get("tool_calls", row.get("tool_call_count") or 0)
-            row["api_call_count"] = counts.get("api_calls", row.get("api_call_count") or 0)
-            row["input_tokens"] = tokens.get("input", row.get("input_tokens") or 0)
-            row["output_tokens"] = tokens.get("output", row.get("output_tokens") or 0)
-            row["cache_read_tokens"] = tokens.get("cache_read", row.get("cache_read_tokens") or 0)
-            row["reasoning_tokens"] = tokens.get("reasoning", row.get("reasoning_tokens") or 0)
-            row["compression_count"] = counts.get("compressions", row.get("compression_count") or 0)
-            row["data_completeness"] = counts.get("data_completeness", "")
-            row["ingested_at"] = now_iso()
-            upsert_session(conn, row)
+            upsert_session(conn, _session_row(conn, doc, stamp))
             stats["sessions"] += 1
 
             derived = derive(doc)
@@ -75,9 +118,12 @@ def run_ingest(conn, clis: list[str] | None = None, since_days: int = 0,
                 upsert_tool_call(conn, tc)
             for mc in derived["model_calls"]:
                 upsert_model_call(conn, mc)
+            for ev in derived["events"]:
+                upsert_event(conn, ev)
             stats["tasks"] += len(derived["tasks"])
             stats["tool_calls"] += len(derived["tool_calls"])
             stats["model_calls"] += len(derived["model_calls"])
+            stats["events"] += len(derived["events"])
         mark_ingested(conn, sf.ref, sf.cli, sf.fingerprint, len(docs))
         stats["files"] += 1
         if stats["files"] % 50 == 0:

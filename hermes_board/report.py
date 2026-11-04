@@ -10,6 +10,7 @@ import io
 import time
 from pathlib import Path
 
+from . import errors, states
 from .kpi import daily_trend, kpi
 from .issues import analyze as analyze_issues
 from .lessons import extract as extract_lessons
@@ -19,10 +20,19 @@ from .util import dumps, now_iso, scrub_paths
 
 def build_summary(conn) -> dict:
     """一次性拉齐看板核心数据（Web 首页与报告共用）。"""
+    # 先做一轮状态收口：repeat/related 打标是下面 states 出口的依赖，
+    # 独立调用本函数（如 Web 首页）时不能假设 refresh() 已经跑过
+    states.reconcile(conn)
     return {
         "generated_at": now_iso(),
         "kpi": kpi(conn),
         "trend": daily_trend(conn),
+        # states 的三个只读出口：没有它们，八态收口算出的浪费点与排队卡口就停在库里
+        "states": {
+            "rollup": states.rollup(conn),
+            "repeat_waste": states.repeat_waste(conn, limit=10),
+            "stalled_queue": states.stalled_queue(conn, limit=10),
+        },
         "issues": fetch_all(
             conn, "SELECT category, priority, title, occurrences, suggestion "
                   "FROM issues ORDER BY CASE priority WHEN 'high' THEN 0 "
@@ -52,6 +62,25 @@ def to_markdown(summary: dict) -> str:
     ]
     for r in k["failure_top"]:
         lines.append(f"- `{r['error_type']}` × {r['n']}")
+    st = summary.get("states") or {}
+    roll = st.get("rollup") or {}
+    if roll:
+        lines += ["", "## 八态汇总（分母只算终态）"]
+        labels = errors.STATUS_LABEL
+        lines.append("- " + "  ".join(
+            f"{labels.get(s, s)}:{n}" for s, n in roll["by_status"].items()))
+        lines.append(f"- 终态 {roll['terminal']} / 总 {roll['total']}，"
+                     f"成功率（终态口径）：{roll['terminal_rate']}")
+    if st.get("stalled_queue"):
+        lines += ["", "## 排队卡口（计划了却没跑起来）"]
+        for r in st["stalled_queue"][:10]:
+            title = scrub_paths(r.get("title") or r.get("instruction_head") or "")
+            lines.append(f"- [{r['cli']}] {title}（queued_at={r.get('queued_at') or '-'}）")
+    if st.get("repeat_waste"):
+        lines += ["", "## 重复调用浪费点"]
+        for r in st["repeat_waste"][:10]:
+            lines.append(f"- `{scrub_paths(str(r['tool_name']))}` × {r['times']} 次"
+                         f"（错误 {r['errors']}）← {scrub_paths(str(r['sample'] or ''))[:60]}")
     lines += ["", "## 模型调用分布"]
     for r in k["model_usage"][:12]:
         lines.append(f"- {r['model']}（{r['endpoint_kind']}）× {r['n']}，错误 {r['errs']}，"
@@ -74,7 +103,8 @@ def to_markdown(summary: dict) -> str:
 
 
 def to_csv(conn, table: str) -> str:
-    allowed = {"sessions", "tasks", "tool_calls", "model_calls", "issues", "lessons"}
+    allowed = {"sessions", "tasks", "tool_calls", "model_calls", "events",
+               "issues", "lessons"}
     if table not in allowed:
         raise ValueError(f"table must be one of {sorted(allowed)}")
     rows = fetch_all(conn, f"SELECT * FROM {table} LIMIT 5000")
@@ -113,7 +143,12 @@ def generate(conn, out_dir: Path, kinds: tuple[str, ...] = ("md", "json")) -> li
 
 
 def refresh(conn) -> dict:
-    """分析三连：归因 → 经验 → 摘要（供 ingest 后与 Web 首页调用）。"""
+    """分析四连：状态收口 → 归因 → 经验 → 摘要（供 ingest 后与 Web 首页调用）。
+
+    状态收口必须在归因之前：重复调用打标、结果相关性、僵死 running 改判都会改变
+    issues/kpi 读到的事实，顺序颠倒会让同一份数据两次分析给出不同结论。
+    """
+    state_stats = states.reconcile(conn)
     issue_n = analyze_issues(conn)
     lesson_n = extract_lessons(conn)
-    return {"issues": issue_n, "lessons": lesson_n}
+    return {"states": state_stats, "issues": issue_n, "lessons": lesson_n}

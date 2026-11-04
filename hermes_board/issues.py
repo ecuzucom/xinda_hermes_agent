@@ -17,23 +17,37 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from . import errors
 from .store import fetch_all, upsert_issue
 from .util import digest, now_iso
 
 # (category, error_type/文本规则, 标题, 建议, 优先级)
+# error_type 取值来自 errors.ERROR_KINDS（全仓唯一真源），所以每条规则都带对应归因名；
+# 纯文本规则保留，用来兜住只写在 input_head 里的老数据。
+# 规则之间**不是**首命中即止：analyze 对每条规则各扫一遍，命中就出一条 issue，因此
+# 同一行可能同时进两类。这是有意的——一行错误常同时暴露两个层面的问题，压成一条会
+# 丢掉可执行的修复线索；重复由 (cli, 类别, 标题) 指纹去重。
 _ATTRIBUTION: tuple[tuple[str, re.Pattern, str, str, str], ...] = (
-    ("model", re.compile(r"rate_limited|429|overloaded", re.I),
+    ("model", re.compile(r"quota_limited|rate_limited|429|overloaded", re.I),
      "模型限流/过载", "降低并发或切换备用模型档；调度侧为重试加指数退避", "high"),
     ("model", re.compile(r"auth_failed|401|403", re.I),
      "模型认证失败", "检查 API key 是否轮换/失效；凭据走环境变量而非明文", "high"),
     ("model", re.compile(r"model_unavailable|503", re.I),
      "模型不可用", "确认模型已 pull（ollama list）；服务重启后注册健康探针", "high"),
+    ("model", re.compile(r"context_overflow", re.I),
+     "上下文超限", "减少单轮携带的历史与工具 schema；提前触发压缩或拆小任务", "high"),
     ("model", re.compile(r"truncated", re.I),
      "输出被截断（finish_reason=length）", "上调 max_output 或压缩提示词；长任务拆分步骤", "medium"),
+    ("model", re.compile(r"empty_response", re.I),
+     "模型返回空响应", "记 request_id 后重试一次；连续空响应应换模型档，不要原地死循环", "medium"),
+    ("model", re.compile(r"bad_response|invalid request", re.I),
+     "请求/响应格式错误", "核对消息角色交替与工具 schema；必要时升级 CLI 版本", "medium"),
     ("resource", re.compile(r"cuda|oom|out of memory|显存", re.I),
      "显存不足(OOM)", "换更小量化档(如 q4)或减小 num_ctx；避免多实例并载", "high"),
     ("resource", re.compile(r"connection refused|econnrefused|11434|not running|down", re.I),
      "推理服务未启动/不可达", "为 ollama/云端通道加启动探针与看门狗；看板侧标记通道离线", "high"),
+    ("resource", re.compile(r"transport_error", re.I),
+     "模型通道传输错误", "区分是本地端口不通还是公网抖动：先看同一时间窗其它 CLI 是否同错", "medium"),
     ("environment", re.compile(r"no such file|not found|enoent|path", re.I),
      "路径/文件不存在", "派单 prompt 里给绝对路径并先做存在性断言；worktree 挂载点复核", "medium"),
     ("environment", re.compile(r"permission denied|eacces|权限", re.I),
@@ -42,7 +56,10 @@ _ATTRIBUTION: tuple[tuple[str, re.Pattern, str, str, str], ...] = (
      "依赖缺失", "构建前跑依赖预检脚本；锁定版本清单入库", "medium"),
     ("session", re.compile(r"timeout|timed out|deadline", re.I),
      "调用/任务超时", "为长任务设中间检查点；超时档按 CLI x 模型矩阵单独调", "medium"),
-    ("security", re.compile(r"approval|awaiting|gate|blocked|denied by", re.I),
+    ("security", re.compile(r"security_block|sandbox|untrusted folder|"
+                            r"read-only file system", re.I),
+     "沙箱/安全策略拦截", "属环境策略拒绝：核对 sandbox 边界与只读挂载，不靠放宽门禁绕过", "medium"),
+    ("security", re.compile(r"tool_denied|approval|awaiting|gate|blocked|denied by", re.I),
      "安全门禁拦截/待人工审批", "属预期行为：任务保持可见，人工裁决后放行；不得放宽阈值", "low"),
 )
 
@@ -79,7 +96,8 @@ def analyze(conn) -> int:
               "FROM tool_calls WHERE is_error = 1")
     task_errs = fetch_all(
         conn, "SELECT task_id, cli, started_at, ended_at, status, error_type "
-              "FROM tasks WHERE status IN ('failed','timeout','interrupted')")
+              "FROM tasks WHERE status IN "
+              "('failed','timeout','interrupted','quota_limited')")
 
     by_cli: dict[str, list[dict]] = {}
     for r in model_errs + tool_errs:
@@ -111,7 +129,8 @@ def analyze(conn) -> int:
         if len(rows) < 2 and status != "failed":
             continue
         stamps = sorted(r["started_at"] for r in rows if r["started_at"])
-        cat = "session" if status == "interrupted" else "model"
+        cat = "session" if status == "interrupted" else (
+            errors.category_of(etype) if etype else "model")
         title = f"任务状态={status}" + (f"（{etype}）" if etype else "")
         issues.append(_row_issue(
             cat, "task_status", title,

@@ -2,8 +2,8 @@
 
 子命令（全部只读观察/统计/建议，不执行任何危险操作）：
   sources   数据源只读盘点
-  ingest    采集：解析六套 CLI 会话 → 落库（增量）
-  analyze   归因 + 经验提炼（基于已落库数据）
+  ingest    采集：解析各套 CLI 会话/事件流/任务清单 → 落库（增量）
+  analyze   状态收口 + 归因 + 经验提炼（基于已落库数据）
   kpi       终端打印核心指标
   report    生成 Markdown/JSON 报告
   export    导出表数据为 CSV
@@ -54,7 +54,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("export", help="导出 CSV 到 stdout")
     p.add_argument("--table", required=True,
                    choices=["sessions", "tasks", "tool_calls", "model_calls",
-                            "issues", "lessons"])
+                            "events", "issues", "lessons"])
     p = sub.add_parser("serve", help="本地只读 Web 看板")
     p.add_argument("--port", type=int, default=8788)
     p.add_argument("--host", default="127.0.0.1")

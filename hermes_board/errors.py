@@ -89,6 +89,33 @@ _STATUS_KIND = {
     503: "model_unavailable", 504: "timeout",
 }
 
+# 细类归因 → 七类问题域（issues.CATALOG_KEYS 同口径）。
+# 细类回答「什么坏了」，七类回答「该找谁修」；两者都写在这里，看板与问题层才不会
+# 各持一套映射。timeout 归 session 而非 model：超时的处置手段（检查点、超时档矩阵）
+# 在编排/会话侧，不在模型侧。
+KIND_CATEGORY = {
+    "quota_limited": "model",
+    "auth_failed": "model",
+    "model_unavailable": "model",
+    "context_overflow": "model",
+    "empty_response": "model",
+    "bad_response": "model",
+    "truncated_output": "model",
+    "gpu_oom": "resource",
+    "timeout": "session",
+    "transport_error": "resource",
+    "tool_denied": "security",
+    "security_block": "security",
+    "path_error": "environment",
+    "missing_dependency": "environment",
+}
+UNKNOWN_CATEGORY = "session"
+
+
+def category_of(kind: str) -> str:
+    """细类归因 → 七类问题域；判不出归到 session（会话侧最保守，不误伤模型指标）。"""
+    return KIND_CATEGORY.get(kind or "", UNKNOWN_CATEGORY)
+
 
 def classify_error(text: object = None, status_code: object = None) -> str:
     """把错误文本 / HTTP 状态码归一成 ERROR_KINDS 里的名字；判不出返回空串。"""
