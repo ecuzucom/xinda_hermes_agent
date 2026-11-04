@@ -74,7 +74,7 @@ python3 scripts/legion_preflight.py                    # PREFLIGHT_OK divisions=
 ```
 
 文档自身的判据**已经进门禁**了，不再靠人肉复算——`tests/test_doc_facts.py`（教训 `HC-11`/`HC-12` 的钉住用例）
-九条断言逐条机判，`bash scripts/all_gate.sh` 的 pytest 阶段就会跑到：
+十一条断言逐条机判，`bash scripts/all_gate.sh` 的 pytest 阶段就会跑到：
 
 | 断言 | 钉住的漂移 |
 |---|---|
@@ -84,6 +84,7 @@ python3 scripts/legion_preflight.py                    # PREFLIGHT_OK divisions=
 | `lessons.example.yaml` 每条 `case`/`evidence_path` 在同一份克隆里存在 | `HC-12`：模板从下游实例拷贝，`case` 指向本仓没有的 `tests/static/` |
 | `memory.check --file <模板>` 输出 `LESSONS_OK` | 新环境"教训巡检"逻辑上不可能变绿 |
 | 每份 `docs/NN*.md` 都在 `docs/README.md` 索引里、每份 ADR 都在 `docs/adr/README.md` 里 | 孤儿文档（写今天才发现总案与治本C 两份游离在索引外） |
+| 入库的 markdown 只有 `docs/` 一个家：根层不得另开 `doc`/`documentation`/`wiki`/`notes` 目录（`examples/**` 的下游样板布局除外） | 根层 `doc/` 一旦成形，两层划分就悄悄变成三处，而上一条索引断言看不见它——`_top_docs()` 只扫 `docs/`。只判入库文件，未跟踪的在制品不判红 |
 | `R1~R11` 编号连续且正文只在 `03-gate-rules.md` 一份，实现侧只能是指针 | 两份 R1~R11 各自漂移（ADR-0005） |
 | README 写的每条判据基线此刻仍可复算 | `HC-02`：宣称 33 个脚本、实测 5 个 |
 

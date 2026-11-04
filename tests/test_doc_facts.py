@@ -50,6 +50,35 @@ def _record_docs():
     return [f for f in _top_docs() if re.match(r"0\d_", f)]
 
 
+# 根层这些目录名一旦开了 markdown 的家，就是在 docs/ 之外另立文档层。
+_DOC_DIR_NAMES = {"doc", "documentation", "wiki", "notes"}
+_ROOT_MD_ALLOWED = {"README.md"}
+
+
+def _tracked_markdown():
+    """入库的 markdown。`-z` 顺带避免 git 对非 ASCII 路径加引号转义。"""
+    if os.path.exists(os.path.join(WS, ".git")):
+        proc = subprocess.run(["git", "ls-files", "-z", "--", "*.md"],
+                              cwd=WS, capture_output=True)
+        if proc.returncode == 0:
+            return [p.decode("utf-8", "surrogateescape")
+                    for p in proc.stdout.split(b"\0") if p]
+    return sorted(_rel(p) for p in _md_files(WS))
+
+
+def _stray_markdown(paths):
+    """认出「文档不住在 docs/」——深一层的路径不算，只判根层另开的文档目录。"""
+    out = []
+    for path in paths:
+        parts = path.replace(os.sep, "/").split("/")
+        if len(parts) == 1:
+            if path not in _ROOT_MD_ALLOWED:
+                out.append(path)
+        elif parts[0] in _DOC_DIR_NAMES:
+            out.append(path)
+    return sorted(out)
+
+
 def test_all_relative_markdown_links_resolve():
     """文档不许指向不存在的文件。"""
     broken = []
@@ -157,3 +186,35 @@ def test_readme_baselines_match_recomputed_commands():
     out = subprocess.run([sys.executable or "python3", "-m", "agentops.evals.run"],
                          cwd=WS, capture_output=True, text=True).stdout
     assert "AGENT_EVAL_OK cases=14 deny=10" in out, out[-400:]
+
+
+def test_stray_markdown_detector_flags_doc_dir():
+    """探测器本身要能认出「文档不住在 docs/」——否则下一条断言只是空跑。
+
+    `examples/robot-belt/repo/doc/architecture.md` 是**下游项目**的样板布局，
+    刻意长这样，不能算游离；只有仓自己根层另开的文档目录才是。
+    """
+    strays = _stray_markdown([
+        "docs/01-architecture.md",
+        "docs/adr/0005-doc-layering-single-source-for-rules.md",
+        "README.md",
+        "gate/AGENT_GATE_RULES.md",
+        "examples/robot-belt/repo/doc/architecture.md",
+        "doc/open-source-readiness-2026-11.md",
+        "documentation/notes.md",
+    ])
+    assert strays == ["doc/open-source-readiness-2026-11.md",
+                      "documentation/notes.md"], strays
+
+
+def test_no_stray_markdown_is_tracked():
+    """本仓的文档只有 `docs/` 一个家（ADR-0005 的两层分层靠这个边界成立）。
+
+    根层再开一个 `doc/`，规范层与记录层的划分就悄悄变成三处，而 `docs/README.md`
+    的唯一入口断言看不见它——它不在 `docs/` 里，压根不进 `_top_docs()`。
+    只看入库文件：未跟踪的在制品不该把门禁判红。
+    """
+    strays = _stray_markdown(_tracked_markdown())
+    assert strays == [], (
+        "文档不住在 docs/ 里；挪进 docs/ 并在 docs/README.md 登记（编号规则见其 §1）："
+        + "\n".join(strays))
