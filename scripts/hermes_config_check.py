@@ -210,10 +210,14 @@ def check_config(cfg):
          "platforms.feishu.enabled 必须显式为 false (防止 gateway 崩溃循环)")
 
     # 工具循环熔断（2026-11-04 事故）：一条 local:dm 会话用同一个 search_files
-    # （Path not found: <ws>/agentops_hub/state/inspect_robot_ws/tests）重试 1590 次、
-    # 单 turn 连跑 448 分钟。harness 每次都发出 repeated_exact_failure_warning，
-    # 但默认 tool_loop_guardrails.hard_stop_enabled=false 让它停在"警告"档。
-    # warnings_enabled 拦不住参数完全相同的循环，只有 block/halt 档能。
+    # （Path not found: <ws>/agentops_hub/state/inspect_robot_ws/tests）重试到
+    # `repeated_exact_failure_warning` 计数爬到 1683，单 turn api_calls=1825 /
+    # 28741.9s，全程 0 条 block/halt。事发时配置里根本没有 tool_loop_guardrails 段
+    # （历次备份都没写过 hard_stop_enabled: false），于是走缺省 hard_stop_enabled=False，
+    # 而 tool_guardrails.before_call 在该 flag 为 False 时直接放行——block/halt 档全废。
+    # 兜底开关 non_interactive_hard_stop_enabled 只对 _ATTENDED_PLATFORMS
+    # {cli,tui,desktop,acp,subagent,api_server} 之外的 platform 生效，不能把安全性
+    # 寄托在 platform 怎么解析上；段必须显式给出、hard_stop 必须显式为 true。
     loop = cfg.get("tool_loop_guardrails")
     need(isinstance(loop, dict),
          "tool_loop_guardrails 必须显式给出（缺省 warning-only，同参数死循环不会停）")

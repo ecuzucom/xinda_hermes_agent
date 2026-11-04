@@ -2,10 +2,17 @@
 
 事故口径
     一条 gateway 会话（`agent:main:local:dm:local-f23ebe…`）用**同一个** `search_files`
-    调用重试 1590 次、单 turn 连跑 448 分钟，只为一个不存在的路径
-    `Path not found: <ws>/agentops_hub/state/inspect_robot_ws/tests`。
-    harness 每次都识别出「完全相同的失败」并发 `repeated_exact_failure_warning`，
-    但默认值 `tool_loop_guardrails.hard_stop_enabled: false` 让它只警告不熔断。
+    调用重试，只为一个不存在的路径
+    `Path not found: <ws>/agentops_hub/state/inspect_robot_ws/tests`。单 turn 连跑
+    28741.9s、`api_calls=1825`，`repeated_exact_failure_warning` 计数爬到 1683，
+    全程 0 条 block/halt——harness 认得出「完全相同的失败」，但只警告不停手。
+
+    根因不是有人写了 `hard_stop_enabled: false`（历次配置备份里根本没有
+    `tool_loop_guardrails` 这一段），而是**缺省即 warning-only**：
+    `tool_guardrails.before_call` 在 `hard_stop_enabled` 为 False 时直接放行。
+    兜底 `non_interactive_hard_stop_enabled` 默认 true，却只对
+    `_ATTENDED_PLATFORMS`（cli/tui/desktop/acp/subagent/api_server）之外的 platform
+    生效——所以契约要求整段显式写出，不给"靠 platform 怎么解析"留余地。
 
 边界
     只喂 dict 给 `check_config`，不读本机 `~/.hermes/config.yaml`，也不发网络请求。
