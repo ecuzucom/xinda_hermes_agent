@@ -80,6 +80,22 @@ platforms:
   feishu:
     enabled: false
 
+# 工具循环熔断：软警告永远开，硬停必须显式打开。
+# 2026-11-04 一条 local:dm 会话以 warning-only 档把同一个不存在的搜索路径重试了
+# 1590 次、单 turn 连跑 448 分钟——只发 warning 拦不住「参数完全相同」的循环。
+tool_loop_guardrails:
+  warnings_enabled: true
+  hard_stop_enabled: true
+  non_interactive_hard_stop_enabled: true
+  warn_after:
+    exact_failure: 2
+    same_tool_failure: 3
+    idempotent_no_progress: 2
+  hard_stop_after:
+    exact_failure: 5
+    same_tool_failure: 8
+    idempotent_no_progress: 5
+
 gateway:
   service_install_choice: install
 

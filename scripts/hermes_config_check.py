@@ -53,6 +53,11 @@ LEGACY_SUBKEYS = {
 
 MIN_CONTEXT = 64_000
 
+# 熔断阈值上限：超过这个数等于开了开关却没装刹车（见 tests/test_hermes_config_check.py）。
+# 默认值取 harness 自己的 non_interactive 档（exact_failure 5 / same_tool_failure 8 / no_progress 5）。
+HARD_STOP_CEILINGS = {"exact_failure": 5, "same_tool_failure": 8,
+                      "idempotent_no_progress": 5}
+
 # profile 校验的允许集：从 MCP 节点 AST 解析 TOOLS 键（不 import rclpy）。
 MCP_NODE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                         "src", "rosclaw", "mcp", "rosclaw_mcp_node.py")
@@ -203,6 +208,29 @@ def check_config(cfg):
               if isinstance(cfg.get("platforms"), dict) else None)
     need(isinstance(feishu, dict) and feishu.get("enabled") is False,
          "platforms.feishu.enabled 必须显式为 false (防止 gateway 崩溃循环)")
+
+    # 工具循环熔断（2026-11-04 事故）：一条 local:dm 会话用同一个 search_files
+    # （Path not found: <ws>/agentops_hub/state/inspect_robot_ws/tests）重试 1590 次、
+    # 单 turn 连跑 448 分钟。harness 每次都发出 repeated_exact_failure_warning，
+    # 但默认 tool_loop_guardrails.hard_stop_enabled=false 让它停在"警告"档。
+    # warnings_enabled 拦不住参数完全相同的循环，只有 block/halt 档能。
+    loop = cfg.get("tool_loop_guardrails")
+    need(isinstance(loop, dict),
+         "tool_loop_guardrails 必须显式给出（缺省 warning-only，同参数死循环不会停）")
+    if isinstance(loop, dict):
+        need(loop.get("hard_stop_enabled") is True,
+             "tool_loop_guardrails.hard_stop_enabled 必须为 true")
+        need(loop.get("non_interactive_hard_stop_enabled") is True,
+             "tool_loop_guardrails.non_interactive_hard_stop_enabled 必须为 true")
+        after = loop.get("hard_stop_after")
+        need(isinstance(after, dict),
+             "tool_loop_guardrails.hard_stop_after 必须是 map")
+        if isinstance(after, dict):
+            for key, ceiling in HARD_STOP_CEILINGS.items():
+                value = after.get(key)
+                need(isinstance(value, int) and 0 < value <= ceiling,
+                     f"tool_loop_guardrails.hard_stop_after.{key} 必须是 1~{ceiling} 的整数"
+                     f"（当前 {value!r}；超出等于没装刹车）")
 
     return errors
 
