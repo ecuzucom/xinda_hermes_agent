@@ -28,7 +28,8 @@ class Project:
     agent_cmd: list = field(default_factory=list)    # 无头执行器命令模板，{prompt} 占位
     complex_agent_cmd: list = field(default_factory=list)  # 卡上 lane: complex 的外派命令（Qoder-CN CLI）
     gate_timeout: int = 900
-    agent_timeout: int = 1800
+    agent_timeout: int = 1800        # complex/云档与本地卡未配 local_agent_timeout 时的上限
+    local_agent_timeout: int = 600   # 本地档单独短超时（快重排卡死的本地卡，不占队头）
     enabled: bool = True
 
     def path(self, rel: str) -> str:

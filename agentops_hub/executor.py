@@ -116,16 +116,20 @@ def execute(proj, task: dict, order_path: str, dry_run: bool = False) -> dict:
             else:
                 template = proj.agent_cmd
             cmd = [part.replace("{prompt}", prompt) for part in template]
+            # B：按 lane 分档超时——本地 9B 卡用短超时快重排卡死的本地卡（不占住
+            # 队头阻塞其他卡）；complex/云档保留项目长超时。未配 local_agent_timeout 时回退。
+            run_timeout = (proj.agent_timeout if lane == "complex"
+                           else (proj.local_agent_timeout or proj.agent_timeout))
             # Hermes 写保护默认根是 ~/.hermes，会把 worktree 写入全部拒绝；
             # 将安全根钉在隔离 worktree 内：既能落盘，又天然限制越界写。
-            result = util.run_cmd(cmd, cwd=worktree, timeout=proj.agent_timeout,
+            result = util.run_cmd(cmd, cwd=worktree, timeout=run_timeout,
                                   env={"HERMES_WRITE_SAFE_ROOT": worktree})
             # 落盘 agent 输出，供复盘与教训蒸馏（此前只记 exit code，排障盲点）
             log_path = os.path.join(config.state_dir(proj.id, "orders"),
                                     f"{run_id}.agent.log")
             try:
                 with open(log_path, "w", encoding="utf-8") as fh:
-                    fh.write(f"# cmd: {template}\n# lane: {lane}\n"
+                    fh.write(f"# cmd: {template}\n# lane: {lane} timeout={run_timeout}s\n"
                              f"# exit: {result['exit']}\n")
                     fh.write("## stdout\n" + result["stdout"] + "\n")
                     fh.write("## stderr\n" + result["stderr"] + "\n")

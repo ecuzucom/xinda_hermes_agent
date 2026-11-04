@@ -232,3 +232,50 @@ def test_retry_outcome_neutralizes_first_pass_metric():
     ]
     m = runs.metrics(rows)
     assert m["runs"] == 1 and m["first_pass_rate"] == 1.0, m
+
+
+def test_lane_aware_timeout(proj, repo, monkeypatch):
+    """B：本地档用 local_agent_timeout 短超时，complex 档用 agent_timeout 长超时。"""
+    proj.agent_cmd = ["hermes", "-z", "{prompt}"]
+    proj.complex_agent_cmd = ["qoder-complex-task", "{prompt}"]
+    proj.local_agent_timeout = 420
+    proj.agent_timeout = 1800
+    seen = []
+    monkeypatch.setattr(util, "run_cmd",
+                        lambda cmd, **kw: seen.append(kw.get("timeout")) or
+                        {"exit": 0, "stdout": "", "stderr": ""})
+
+    data = plan.load(util.p(proj.backlog))
+    local_task = data["tasks"][0]                      # 无 lane 字段 → local
+    local_task["id"] = "T-LOC"                          # 错开 run_id（同秒会撞分支名）
+    order = plan.write_order(local_task, util.STATE)
+    res = executor.execute(proj, local_task, order, dry_run=False)
+    assert res["status"] == "nochange"
+    assert seen[-1] == 420, "本地档必须用 local_agent_timeout"
+    executor.cleanup(proj, res.get("branch"), res.get("worktree"))
+
+    data = plan.load(util.p(proj.backlog))
+    cx_task = data["tasks"][0]
+    cx_task["id"] = "T-CX"
+    cx_task["lane"] = "complex"
+    order = plan.write_order(cx_task, util.STATE)
+    res = executor.execute(proj, cx_task, order, dry_run=False)
+    assert seen[-1] == 1800, "complex 档必须用 agent_timeout"
+    executor.cleanup(proj, res.get("branch"), res.get("worktree"))
+
+
+def test_local_timeout_falls_back_when_unset(proj, repo, monkeypatch):
+    """未配 local_agent_timeout（=0）时本地档回退到 agent_timeout，行为向后兼容。"""
+    proj.agent_cmd = ["hermes", "-z", "{prompt}"]
+    proj.local_agent_timeout = 0
+    proj.agent_timeout = 1800
+    seen = []
+    monkeypatch.setattr(util, "run_cmd",
+                        lambda cmd, **kw: seen.append(kw.get("timeout")) or
+                        {"exit": 0, "stdout": "", "stderr": ""})
+    data = plan.load(util.p(proj.backlog))
+    task = data["tasks"][0]
+    order = plan.write_order(task, util.STATE)
+    res = executor.execute(proj, task, order, dry_run=False)
+    assert seen[-1] == 1800
+    executor.cleanup(proj, res.get("branch"), res.get("worktree"))

@@ -32,6 +32,11 @@
           },
           "gate_timeout": {"type": "integer", "minimum": 10},
           "agent_timeout": {"type": "integer", "minimum": 60},
+          "local_agent_timeout": {
+            "type": "integer",
+            "minimum": 30,
+            "description": "本地档（缺省 lane）的单独超时，应明显短于 agent_timeout：本地 9B 只接小改/只读，短超时快重排卡死的本地卡、避免占住队头阻塞其他卡；未配时回退到 agent_timeout。complex/云档仍用 agent_timeout"
+          },
           "enabled": {"type": "boolean"}
         }
       }
