@@ -37,7 +37,16 @@ def _md_files(root):
 
 
 def _top_docs():
-    return sorted(f for f in os.listdir(DOCS) if f.endswith(".md"))
+    """docs/ 根层的入库 markdown；未跟踪的草稿与工具产物都不算。"""
+    tracked = set(_tracked_markdown())
+    return sorted(f for f in os.listdir(DOCS)
+                  if f.endswith(".md") and f"docs/{f}" in tracked)
+
+
+def _md_paths(root=WS):
+    """待检 markdown 清单，收到入库范围（判据针对干净克隆看到的状态）。"""
+    tracked = set(_tracked_markdown())
+    return [p for p in _md_files(root) if _rel(p) in tracked]
 
 
 def _spec_docs():
@@ -82,7 +91,7 @@ def _stray_markdown(paths):
 def test_all_relative_markdown_links_resolve():
     """文档不许指向不存在的文件。"""
     broken = []
-    for path in _md_files(WS):
+    for path in _md_paths():
         for target in re.findall(r"\[[^\]]*\]\(([^)]+)\)",
                                  open(path, encoding="utf-8").read()):
             target = target.split("#")[0].strip()
@@ -158,8 +167,10 @@ def test_every_doc_is_indexed_in_docs_readme():
 def test_each_adr_is_listed_in_adr_index():
     adr_dir = os.path.join(DOCS, "adr")
     index = open(os.path.join(adr_dir, "README.md"), encoding="utf-8").read()
+    tracked = set(_tracked_markdown())
     missing = [f for f in sorted(os.listdir(adr_dir))
-               if f.endswith(".md") and f != "README.md" and f not in index]
+               if f.endswith(".md") and f != "README.md"
+               and f"docs/adr/{f}" in tracked and f not in index]
     assert missing == [], f"ADRs missing from docs/adr/README.md: {missing}"
 
 
@@ -186,6 +197,23 @@ def test_readme_baselines_match_recomputed_commands():
     out = subprocess.run([sys.executable or "python3", "-m", "agentops.evals.run"],
                          cwd=WS, capture_output=True, text=True).stdout
     assert "AGENT_EVAL_OK cases=14 deny=10" in out, out[-400:]
+
+
+def test_untracked_work_in_progress_does_not_redden_the_gate():
+    """扫描范围收到入库文件——未跟踪的在制品不该把共享工作区的门禁判红。
+
+    本仓有 agent 并行写文档。索引断言原先用 os.listdir 取清单，于是对方刚建好、
+    还没登记的 `docs/` 草稿会立刻让 all_gate 假红（实测两遍复算三个结果）。
+    判据应当针对**入库状态**：干净克隆里看到的，就是被检查的。
+    """
+    scratch = os.path.join(DOCS, "99_zzz_未跟踪在制品.md")
+    with open(scratch, "w", encoding="utf-8") as fh:
+        fh.write("# 临时\n")
+    try:
+        assert scratch not in _md_paths(), "未跟踪文件进了应扫清单"
+        assert "99_zzz_未跟踪在制品.md" not in _top_docs(), "未跟踪文件进了索引断言"
+    finally:
+        os.remove(scratch)
 
 
 def test_stray_markdown_detector_flags_doc_dir():
