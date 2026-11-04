@@ -21,6 +21,9 @@ agentops/            # 核心闭环（Python，无第三方依赖）
   checks/            #   配置漂移检测（hermes/openclaw MCP 面真值对账）
   inventory.py       #   本机 agent 清单机判（输出前自动 _assert_no_secrets）
 hermes_board/        # agent CLI 会话与任务执行看板（只读观察子系统，纯标准库）
+  adapters/          #   各 CLI 形态解析器：转录型 jsonl + 事件流 segments + 任务清单 plan
+  states.py          #   八态收口：project 回填、重复调用打标、结果相关性、僵死 running 改判
+  errors.py          #   错误归因唯一真源（derive/issues/experience 共用，14 类细项 + 7 类域）
 agentops_hub/        # workspace 级自迭代中枢 v2（卡片库/门禁/闭环运行器）
 scripts/             # hermes 自迭代伴生工具（安装/评审/配置校验/evolve）
 hermes_dispatch/     # profile ACL 模板（engineer/reviewer/readonly 三档）
@@ -36,9 +39,14 @@ python3 -m agentops.loop.plan --check     # 任务卡格式校验
 python3 -m agentops.inventory             # INVENTORY_OK agents=N drift=0
 
 # 会话执行看板（只读：解析各 agent CLI 历史会话 → 任务/失败/经验统计）
-PYTHONPATH=. python3 -m hermes_board sources            # 六套 CLI 数据源盘点
-PYTHONPATH=. python3 -m hermes_board ingest --cli codex # 采集入库（增量、脱敏）
-PYTHONPATH=. python3 -m hermes_board serve              # 本地只读 Web 看板 127.0.0.1:8788
+PYTHONPATH=. python3 -m hermes_board sources                # 全部 CLI 数据源盘点
+PYTHONPATH=. python3 -m hermes_board ingest                 # 采集全量（增量、脱敏）
+PYTHONPATH=. python3 -m hermes_board ingest --cli codex    # 按 CLI 过滤
+PYTHONPATH=. python3 -m hermes_board ingest --cli qoder-plan,qoder-segments,oagent  # 事件流+任务清单
+PYTHONPATH=. python3 -m hermes_board analyze               # 状态收口 + 归因 + 经验提炼
+PYTHONPATH=. python3 -m hermes_board kpi                   # 终端打印核心指标
+PYTHONPATH=. python3 -m hermes_board report                # 生成 Markdown/JSON 报告
+PYTHONPATH=. python3 -m hermes_board serve                 # 本地只读 Web 看板 127.0.0.1:8788
 ```
 
 推送/发布前一条命令复算全部判据：`bash scripts/all_gate.sh` → `ALL_GATE_OK`

@@ -39,6 +39,10 @@ th,td{padding:7px 10px;border-bottom:1px solid var(--line);text-align:left;font-
 white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:340px}
 th{color:var(--dim);font-weight:400;background:#1c2129}
 .ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}.dim{color:var(--dim)}
+.sbar{display:flex;height:22px;border-radius:6px;overflow:hidden;margin-bottom:8px}
+.sbar span{display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;color:#0d1117}
+.slegend{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px;font-size:12px}
+.slegend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px}
 select,input{background:var(--card);color:var(--fg);border:1px solid var(--line);
 border-radius:6px;padding:4px 8px}
 svg{background:var(--card);border:1px solid var(--line);border-radius:8px}
@@ -57,6 +61,7 @@ border-left:1px solid var(--line);transition:right .2s;padding:16px;overflow:aut
 </div></header>
 <main>
 <div class="cards" id="kpis"></div>
+<section><h2>八态分布</h2><div id="states"></div></section>
 <section><h2>每日趋势</h2><div id="trend"></div></section>
 <section><h2>问题归因（七类）</h2><div id="issues"></div></section>
 <section><h2>经验沉淀</h2><div id="lessons"></div></section>
@@ -117,6 +122,24 @@ async function refresh(){
   ['最长',(k.max_duration_ms??'-')+'ms',''],['问题',(d.issues||[]).length,'bad'],
   ['经验',(d.lessons||[]).length,'']].map(x=>'<div class=card><div class="v '+x[2]+'">'+
   x[1]+'</div><div class=l>'+x[0]+'</div></div>').join('');
+ // 八态分布条 + 排队卡口 + 重复浪费点
+ const sr=d.states&&d.states.rollup&&d.states.rollup.by_status||{};
+ const SC={queued:'#6e7681',running:'#58a6ff',awaiting_human:'#d29922',
+  success:'#3fb950',failed:'#f85149',interrupted:'#da3633',timeout:'#b87a16',quota_limited:'#8b5cf6'};
+ const SL={queued:'排队中',running:'运行中',awaiting_human:'等待人工',
+  success:'成功',failed:'失败',interrupted:'中断',timeout:'超时',quota_limited:'配额受限'};
+ const tot=Object.values(sr).reduce((a,b)=>a+b,0)||1;
+ let sh='<div class=sbar>'+Object.entries(SC).map(([s,c])=>{
+  const n=sr[s]||0;return n?`<span style="width:${(100*n/tot).toFixed(1)}%;background:${c}" title="${SL[s]}: ${n}">${n}</span>`:'';}).join('')+'</div>';
+ sh+='<div class=slegend>'+Object.entries(SC).map(([s,c])=>
+  `<span><i style="background:${c}"></i>${SL[s]} ${sr[s]||0}</span>`).join('')+'</div>';
+ const stall=(d.states&&d.states.stalled_queue||[]).slice(0,8);
+ if(stall.length) sh+=tbl(['CLI','项目','标题','入队时间','原因'],
+  stall.map(x=>[x.cli,(x.project||'').split('/').pop(),x.title||x.instruction_head||'',x.queued_at||'',x.status_reason||'']));
+ const waste=(d.states&&d.states.repeat_waste||[]).slice(0,6);
+ if(waste.length) sh+='<p style="color:var(--dim);margin:8px 0 4px">重复调用浪费点</p>'+tbl(['CLI','工具','重复次数','含错误','入参摘要'],
+  waste.map(x=>[x.cli,x.tool_name,x.times,x.errors,x.sample||'']));
+ $('#states').innerHTML=sh;
  $('#trend').innerHTML=trendSvg(d.trend||[]);
  $('#issues').innerHTML=tbl(['类别','优先级','问题','次数','建议'],
   (d.issues||[]).map(x=>[x.category,x.priority,x.title,x.occurrences,x.suggestion]));
