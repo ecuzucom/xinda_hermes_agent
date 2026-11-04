@@ -66,6 +66,9 @@ HARD_STOP_CEILINGS = {"exact_failure": 5, "same_tool_failure": 8,
 # 同时把烧钱面压到事故量的 22% 以下。
 MAX_TURN_LIMIT = 400
 
+# loop_caps 支持的键（与运行时 _LOOP_CAPS 的 cap 字段名一致）。
+LOOP_CAP_KEYS = ("max_web_searches", "max_subagents")
+
 # profile 校验的允许集：从 MCP 节点 AST 解析 TOOLS 键（不 import rclpy）。
 MCP_NODE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                         "src", "rosclaw", "mcp", "rosclaw_mcp_node.py")
@@ -243,6 +246,26 @@ def check_config(cfg):
                 need(isinstance(value, int) and 0 < value <= ceiling,
                      f"tool_loop_guardrails.hard_stop_after.{key} 必须是 1~{ceiling} 的整数"
                      f"（当前 {value!r}；超出等于没装刹车）")
+        # loop_caps 是唯一"不分 platform、不分 hard_stop_enabled 都生效"的档位；
+        # LoopCapConfig 里 0 = 关掉这条 cap，所以只禁 0/非整数，不规定具体大小
+        # （不写就用 harness 缺省 50/50，那本身是有限值）。
+        caps = loop.get("loop_caps")
+        if caps is not None:
+            need(isinstance(caps, dict),
+                 "tool_loop_guardrails.loop_caps 必须是 map")
+            if isinstance(caps, dict):
+                unknown = sorted(set(caps) - set(LOOP_CAP_KEYS))
+                need(not unknown,
+                     f"tool_loop_guardrails.loop_caps 不认的键: {unknown}"
+                     f"（只支持 {sorted(LOOP_CAP_KEYS)}）")
+                for key in LOOP_CAP_KEYS:
+                    value = caps.get(key)
+                    if value is None:
+                        continue
+                    need(isinstance(value, int) and not isinstance(value, bool)
+                         and value > 0,
+                         f"tool_loop_guardrails.loop_caps.{key} 必须是正整数"
+                         f"（当前 {value!r}；0 会关掉这条 cap，fan-out 就没有上限了）")
 
     # 单 turn 迭代上限：熔断阈值管「重复同样的失败」，上限管「一直不重复但一直不停」，
     # 两者不可互相替代——只修 tool_loop_guardrails 不足以给这一 turn 收口。

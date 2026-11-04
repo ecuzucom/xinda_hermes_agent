@@ -113,3 +113,50 @@ def test_brake_gaps_isolates_the_two_brakes():
 
     # 别的断言（feishu/mcp 等）不得污染刹车结果。
     assert hc.brake_gaps({}) == hc.brake_gaps({"platforms": {"feishu": {"enabled": True}}})
+
+
+def _loop_cap_errors(cfg):
+    return [e for e in hc.check_config(cfg) if "loop_caps" in e]
+
+
+def test_absent_loop_caps_is_accepted_as_harness_default():
+    """不写 loop_caps 就用 harness 缺省（每 turn 50 次 web_search / 50 个 subagent），
+    那是有限值，不该报错——契约只管"别把刹车关掉"。"""
+    assert _loop_cap_errors(_cfg(hard_stop_enabled=True)) == []
+
+
+def test_zero_loop_cap_is_flagged_as_disabled_brake():
+    """`LoopCapConfig` 里 0 = 关掉这条 cap（源码原话 "``0`` disables a cap"），
+    而且 cap 是唯一"不分 platform、不分 hard_stop_enabled 都生效"的档位，
+    写 0 等于主动拆掉 fan-out 刹车。"""
+    errors = _loop_cap_errors(_cfg(
+        hard_stop_enabled=True, loop_caps={"max_subagents": 0}))
+    assert errors, "loop_caps 写 0 必须报错"
+
+
+def test_negative_or_non_int_loop_cap_is_flagged():
+    for value in (-1, "50", True):
+        errors = _loop_cap_errors(_cfg(
+            hard_stop_enabled=True, loop_caps={"max_subagents": value}))
+        assert errors, f"loop_caps.max_subagents={value!r} 必须报错"
+
+
+def test_null_loop_cap_falls_back_to_harness_default():
+    """`null` 不是"关掉"——`_int_at_least(None, default, 0)` 回落到缺省 50，
+    仍是有限值，所以不该报错；只有显式 0 才拆刹车。"""
+    assert _loop_cap_errors(_cfg(
+        hard_stop_enabled=True, loop_caps={"max_subagents": None})) == []
+
+
+def test_unknown_loop_cap_key_is_flagged():
+    """拼错键名等于没配（运行时按 cap 字段名取值），必须报错而不是静默忽略。"""
+    assert _loop_cap_errors(_cfg(
+        hard_stop_enabled=True, loop_caps={"max_sub_agent": 10})), "未知 loop_caps 键必须报错"
+
+
+
+def test_positive_loop_cap_passes():
+    assert _loop_cap_errors(_cfg(
+        hard_stop_enabled=True,
+        loop_caps={"max_web_searches": 20, "max_subagents": 10})) == []
+

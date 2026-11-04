@@ -102,6 +102,10 @@ tool_loop_guardrails:
     exact_failure: 5
     same_tool_failure: 8
     idempotent_no_progress: 5
+  # loop_caps 不分 platform、不分 hard_stop_enabled 都生效，是唯一管住 fan-out 的一档。
+  # 不写就用 harness 缺省（每 turn 50 次 web_search / 50 个 subagent）；写 0 是关掉这条
+  # cap 而不是"零容忍"，所以这里只给注释示例，别随手填 0。
+  # loop_caps: {max_web_searches: 20, max_subagents: 10}
 
 gateway:
   service_install_choice: install
