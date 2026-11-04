@@ -1,5 +1,14 @@
 # 治本 C · agentops_hub · lane 感知并发改造卡（方案简报）— 2026-11-04
 
+> **层定位**：记录层的**待批决策简报**（与 `05_待批卡方案简报.md` 同一队列，`docs/README.md` §2 有索引）。
+> 「lane」的规范口径在 [`02-card-schema.md`](02-card-schema.md) §2 与
+> [`03-gate-rules.md`](03-gate-rules.md) R1，术语定义在
+> [`09-glossary.md`](09-glossary.md) §1；本文件只写这一次改造的取舍，不是长期规则。
+> **2026-11-04 复核：本卡前置 1 仍成立**——`projects.yaml` 三个战线全部
+> `enabled: false` 且 `agent_cmd: null`，即循环根本不派卡，C 的收益仍是 0：
+> `python3 -c "import yaml;[print(p['id'],p.get('enabled'),p.get('agent_cmd')) for p in yaml.safe_load(open('projects.yaml'))['projects']]"`
+> （同一次读取还撞到 `xinda-zy` 的 `backlog:` 指向一份 md 报告而非 YAML 卡库，见教训 `HC-10`。）
+
 > 承接「1 止血 → 2 治本(A/B)」。A/B 已合并进 main(`783324b`)。
 > 本卡是 **C 的设计与裁定**,不是已实现的代码。回复「批准 C」我才按 worktree+门禁流程动 `agentops_hub/loop.py`。
 > **结论先行:建议暂缓,附触发条件。** B 已消掉绝大部分队头阻塞,C 的边际收益当前为 0、而风险为真。

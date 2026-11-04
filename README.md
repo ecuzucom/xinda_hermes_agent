@@ -1,44 +1,111 @@
 # hermes-agent — Agent 军团科学管理框架
 
 把「多智能体持续接管软件项目研发」做成一套可复制的工程框架：**任务卡驱动、路径守卫、TDD 门禁、教训沉淀、cron 自迭代**。
-本仓库提炼自生产环境三项目（ROS 2 机器人 / Spring Boot 单体 / 电商微服务）的 600+ 用例门禁与 14+ 张已完成自治任务卡实践。
+框架本身不含业务代码；它在三个生产战线（ROS 2 机器人 / Spring Boot 电商单体 / Java17 微服务）上被使用，
+逐项目实测勘察见 [`docs/08_四项目勘察事实清单_Phase2.md`](docs/08_四项目勘察事实清单_Phase2.md)。
 
 ## 它解决什么问题
 
 Agent 主导开发三大顽疾（来自 26MB 会话事件审计的量化结论）：
 1. **协议类失败**（45.7%）→ 任务卡带 `allowed_paths`，越界即红，守卫机判；
-2. **教训不沉淀**（同类 bug 反复发生）→ `memory/lessons.yaml` 只收「已被回归用例钉住」的教训，带 `expires_at` 强制复核；
+2. **教训不沉淀**（同类 bug 反复发生）→ `lessons.yaml` 只收「已被回归用例钉住」的教训，带 `expires_at` 强制复核；
 3. **自我进化无节奏** → hermes cron 每工作日 tick 推进 ≤2 卡，周日 sleep-time 复盘批量收 lesson。
+
+## 先读哪几页
+
+文档分两层（分层理由与代价见 [`docs/adr/0005`](docs/adr/0005-doc-layering-single-source-for-rules.md)）：
+**规范层** = 长命、单一真源、可执行；**记录层** = 某时点快照、只追加不改写。全部入口在
+**[`docs/README.md`](docs/README.md)**，术语口径在 **[`docs/09-glossary.md`](docs/09-glossary.md)**。
+
+| 你要做的事 | 去这一页 |
+|---|---|
+| 理解整体结构（包地图 / 真源优先级） | [`docs/01-architecture.md`](docs/01-architecture.md) |
+| 写一张卡（v1 与 v2 两种方言先选边） | [`docs/02-card-schema.md`](docs/02-card-schema.md) §0 |
+| 改门禁规则 / 想知道 R1~R11 原文 | [`docs/03-gate-rules.md`](docs/03-gate-rules.md)（唯一真源） |
+| 把框架接到自己的项目 | [`docs/07-adoption-guide.md`](docs/07-adoption-guide.md) |
+| 查某个词在这里到底指什么 | [`docs/09-glossary.md`](docs/09-glossary.md) |
+| 看某个不可逆决策为什么这么定 | [`docs/adr/README.md`](docs/adr/README.md) |
 
 ## 目录
 
 ```
-agentops/            # 核心闭环（Python，无第三方依赖）
+agentops/            # v1 核心闭环（Python，无第三方依赖；MIT 历史快照）
   loop/              #   backlog.yaml 任务卡 + plan.py 状态机校验
   evals/             #   守卫评测集（allow/deny/warn 案例，防 agent 权限退化）
   memory/            #   lessons.yaml + check.py（教训存活率巡检）
-  guard/             #   allowed_paths 越界拦截
-  checks/            #   配置漂移检测（hermes/openclaw MCP 面真值对账）
+  guard/             #   allowed_paths 越界拦截（唯一已修好 example 回退的加载器）
+  checks/            #   配置漂移检测（hermes/openclaw MCP 面真值对账 + 暂存压力）
+  upstream/          #   外部代码引入登记表（license / pin / signoff）
   inventory.py       #   本机 agent 清单机判（输出前自动 _assert_no_secrets）
+agentops_hub/        # v2 workspace 级自迭代中枢（卡片库/门禁/闭环运行器，Apache-2.0）
 hermes_board/        # agent CLI 会话与任务执行看板（只读观察子系统，纯标准库）
   adapters/          #   各 CLI 形态解析器：转录型 jsonl + 事件流 segments + 任务清单 plan
   states.py          #   八态收口：project 回填、重复调用打标、结果相关性、僵死 running 改判
   errors.py          #   错误归因唯一真源（derive/issues/experience 共用，14 类细项 + 7 类域）
-agentops_hub/        # workspace 级自迭代中枢 v2（卡片库/门禁/闭环运行器）
-scripts/             # hermes 自迭代伴生工具（安装/评审/配置校验/evolve）
-hermes_dispatch/     # profile ACL 模板（engineer/reviewer/readonly 三档）
-docs/                # 科学管理方案 v2（DDD+TDD 军团总案）
+oagent/              # 只读分析型 agent（任务清单 plan 的消费方）
+gate/                # 派单/合入门禁的脚本侧实现（规则原文在 docs/03-gate-rules.md）
+policies/ schemas/ templates/ examples/   # 机判策略、卡库 JSON Schema、脱敏模板、可跑样例战线
+registry.legion.yaml # 战线登记（入库真源，3 个 division）；projects.yaml 是本机接线，不入库
+scripts/             # 门禁与运维（all_gate / legion_check / legion_preflight / secret_scan / safe_commit）
+hermes_dispatch/     # cron 模板 + profile ACL（engineer/reviewer/readonly 三档）
+docs/                # 规范层 01~07 + 09-glossary + adr/；记录层 00_~09_
 ```
 
 ## 快速开始
 
-```bash
-python3 scripts/secret_scan.py .          # 推送前脱敏门禁（命中即非零退出）
-cp agentops/loop/backlog.example.yaml agentops/loop/backlog.yaml
-python3 -m agentops.loop.plan --check     # 任务卡格式校验
-python3 -m agentops.inventory             # INVENTORY_OK agents=N drift=0
+**只有这一条命令是对外承诺的门禁**，干净克隆即可跑通（不依赖任何本机配置）：
 
-# 会话执行看板（只读：解析各 agent CLI 历史会话 → 任务/失败/经验统计）
+```bash
+bash scripts/all_gate.sh        # → ALL_GATE_OK
+```
+
+它串起五步（脚本头注释写「四联」是旧数，以 `cat scripts/all_gate.sh` 为准）：
+`secret_scan` → `pytest tests/`（含 v2 golden 评测）→ `agentops.evals.run`（v1）
+→ `legion_check` → `legion_preflight`。干净克隆上的实测基线（2026-11-04）：
+
+```
+SECRET_SCAN_OK
+218 passed, 1 skipped            # 本仓测试（含 tests/test_doc_facts.py 文档事实对账 9 条）；
+                                 # 用例随卡增长，此数是 2026-11-04 快照，以 pytest 实跑输出为准
+AGENT_EVAL_OK cases=14 deny=10   # v1 守卫评测
+EVALS_OK total=12 deny=9         # v2 golden（agentops_hub.evals，经 tests/test_evals.py 跑）
+LEGION_OK divisions=3 drift=0
+PREFLIGHT_OK divisions=3
+ALL_GATE_OK
+```
+
+想只复算其中一项：
+
+```bash
+python3 scripts/secret_scan.py .             # 推送前脱敏门禁（命中即非零退出）
+python3 -m agentops.evals.run                # v1 守卫评测
+PYTHONPATH=. python3 -m agentops_hub.evals   # v2 golden 评测
+python3 scripts/legion_check.py              # 战线登记对账
+python3 scripts/legion_preflight.py          # 自治 tick 开工前逐战线台账预检（含暂存压力读数）
+```
+
+⚠ **v1 的便捷命令在新克隆上不会自己找到现场**——被 `.gitignore` 判为运行产物的
+`backlog.yaml` / `lessons.yaml` / `projects.yaml` 需要手工从模板铺一份：
+
+```bash
+cp agentops/loop/backlog.example.yaml    agentops/loop/backlog.yaml    # → BACKLOG_OK tasks=14
+cp agentops/memory/lessons.example.yaml  agentops/memory/lessons.yaml
+cp templates/projects.example.yaml       projects.yaml
+cp agentops/guard/paths.example.yaml     agentops/guard/paths.yaml     # 可不铺，guard 加载器已回退
+python3 -m agentops.loop.plan --check                                   # 卡库格式校验
+python3 -m agentops_hub.loop --check                                    # v2 中枢体检
+```
+
+`python3 -m agentops.inventory` 目前**无模板可铺**（`agentops/registry.yaml` 连 `.example` 都没有），
+战线对账请改用 `scripts/legion_check.py`。逐条根因与绕法见
+[`docs/07-adoption-guide.md`](docs/07-adoption-guide.md)「全新克隆的已知断口」，
+对应教训 [`HC-09`/`HC-12`](docs/03_自我学习日志.md)（`HC-12` 已修复并收编，模板现在自指自洽：
+`python3 -m agentops.memory.check --file agentops/memory/lessons.example.yaml` → `LESSONS_OK`）；
+别把单条命令当门禁，承诺以 `all_gate.sh` 为准。
+
+会话执行看板（只读：解析各 agent CLI 历史会话 → 任务/失败/经验统计）：
+
+```bash
 PYTHONPATH=. python3 -m hermes_board sources                # 全部 CLI 数据源盘点
 PYTHONPATH=. python3 -m hermes_board ingest                 # 采集全量（增量、脱敏）
 PYTHONPATH=. python3 -m hermes_board ingest --cli codex    # 按 CLI 过滤
@@ -49,28 +116,36 @@ PYTHONPATH=. python3 -m hermes_board report                # 生成 Markdown/JSO
 PYTHONPATH=. python3 -m hermes_board serve                 # 本地只读 Web 看板 127.0.0.1:8788
 ```
 
-推送/发布前一条命令复算全部判据：`bash scripts/all_gate.sh` → `ALL_GATE_OK`
-自治 tick 开工前逐战线台账预检：`python3 scripts/legion_preflight.py` → `PREFLIGHT_OK`（含 registry 对账与暂存压力读数）
-
 ## 任务卡法典（核心抽象）
 
 | 字段 | 语义 |
 |---|---|
-| `objective` / `inputs` | 干什么 + 真实证据路径 |
+| `objective` / `inputs` | 干什么 + 真实证据路径（`inputs` 只准填 grep 实测结果，禁止转录文档数字——教训 `HC-02`） |
 | `acceptance` | **一条可机判命令**，无证据视为未完成 |
 | `allowed_paths` | 写范围硬边界，越界即拒 |
 | `risk_level` | `auto`（直接干）/ `confirm`（外层确认）/ `human`（只出报告） |
 | `status` | backlog→planned→in_progress→review→done，blocked 任意态 |
 
-TDD 节奏铁律：先提交 **失败用例（RED）** 再改实现；`-DskipTests`、`skip` 标记一律不算通过证据。
+卡库有**两套并存的方言**：v1 `agentops/`（ID `AG-/XD-/YY-/FC-`，12 必填，owner 收 5 值枚举）与
+v2 `agentops_hub/`（ID `T-*`，13 必填含 `lane`）。对比表与选边规则见
+[`docs/02-card-schema.md`](docs/02-card-schema.md) §0；ID 正则泛化的裁定见
+[`docs/adr/0002`](docs/adr/0002-card-id-generalization.md)。
+
+TDD 节奏铁律：先提交 **失败用例（RED）** 再改实现；`-DskipTests`、`-Dmaven.test.skip`、`@Disabled`、
+`skip` 标记一律不算通过证据，产物（surefire XML / pytest 输出）必须落盘到 `agentops/runs/<CARD>/`。
 DDD 纪律：聚合根为唯一写入模型；跨限界上下文只走 OHS/ACL，禁止跨模块裸 import。
 
 ## 安全声明
 
-- 本仓库只提交 `*.example` 配置模板，凭据零入库；CI/本地用 `scripts/secret_scan.py` 把关。
-- guard/evals 是纵深防御不是沙箱：收窄 agent 能力面请用 profile ACL（见 hermes_dispatch/profiles/）。
+- 本仓库只提交 `*.example` 配置模板，凭据零入库；本地与 CI 用 `scripts/secret_scan.py` 把关（它是 `all_gate.sh` 第一步）。
+- 发布脱敏由 `secret_scan.py` + `check_secrets.py` + `check_privacy.py` 三个门把关，**没有**额外的打包脚本这一步。
+  `NOTICE` 与 `.gitignore` 的旧版本各点名过一个从未入库的打包脚本（教训 [`HC-11`](docs/03_自我学习日志.md)），
+  两处文案已更正；`tests/test_doc_facts.py` 现在会机判「散文里写的 `scripts/*` 必须存在」，这类幽灵引用再也回不来。
+- guard/evals 是纵深防御不是沙箱：收窄 agent 能力面请用 profile ACL（见 `hermes_dispatch/profiles/`，
+  目前只覆盖 5 个 owner 值中的 3 个，缺口见 [`docs/04-legion-roles.md`](docs/04-legion-roles.md) §1.1）。
 
 ## License
 
-- 新增工程（含 `agentops_hub/`、`hermes_board/`）：Apache-2.0（见 `LICENSE`）
+- 新增工程（含 `agentops_hub/`、`hermes_board/`、`oagent/`）：Apache-2.0（见 `LICENSE`）
 - 历史快照（`agentops/` v1 框架等，2026-11 之前的 master 提交）：MIT（见 `LICENSE-MIT`）
+- 双许可如何切分、以及为何保留 v1 不重写：[`docs/adr/0001-dual-license-v1-v2.md`](docs/adr/0001-dual-license-v1-v2.md)

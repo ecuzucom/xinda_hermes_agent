@@ -68,7 +68,14 @@ REFACTOR 把该边加进白名单/依赖表，规则永久驻留为门禁，禁�
 - **重复模块的"删除"只能是 `git mv` 到 archive**：删除动作单独一张 human 级卡，
   由人类在看过 diff 后执行。
 
+三战线当前落点（实测口径见记录层 `08_四项目勘察事实清单_Phase2.md` §4 的横向对比表，
+数字随项目演进，**不要在本文维护**）：inspect 已过 ①②、正在 ③④；xinda 卡在 ②
+（HEAD 不可独立编译 + flatten 互锁）；yiye 连 ① 都未过（不带 `-Drevision` 连 `validate` 都失败）。
+这就是"同一套方法在不同波次位置要开不同第一张卡"的实证。
+
 ## 4. 机制级参照：借什么、落到哪
+
+### 4.1 机制层（与本框架能力对应的做法）
 
 | 参照机制 | 借的具体做法 | 在本方法里的位置 |
 |---|---|---|
@@ -83,6 +90,29 @@ REFACTOR 把该边加进白名单/依赖表，规则永久驻留为门禁，禁�
 | ruoyi-vue-pro / yudao 模块线 | `-api`/`-biz` 切分与"一个部署单元一个装配模块"的治理词汇 | §3 ② 判定死模块的对照口径 |
 | Navigation2 + BehaviorTree.CPP | 流程从代码里拿出来（声明式 BT、叶子节点可单测、可 cancel/abort） | 长状态机（流程编排类）重构方向 |
 | ros2_control `hardware_interface` | 能力声明与阈值单一真源，取代"两边各写一份再取小值" | 配置权收敛的范例 |
+
+### 4.2 项目落点映射（原 `00_总案` §1，2026-11-04 并入此处统一维护）
+
+星标数是**定案时点（2026-11-03）的快照**，本框架不复核它——它只表示"这个项目值得看"，
+不构成任何判据（同一口径见 `docs/README.md` §4 第 1 条与教训 `HC-02`）。
+
+| 来源 | 借鉴点 | 落到哪条战线 |
+|---|---|---|
+| alibaba/cola（约 8k★） | adapter/app/domain/infrastructure 四层，依赖只向内 | xinda_zy、yiye 分层规范 |
+| YunaiV/yudao-cloud（约 20k★） | `module-xxx` 内 api/biz 拆分，单体与云版对齐 | yiye-main（本体即 yudao 血统） |
+| macrozheng/mall（约 75k★） | 模块边界 + Docker 化部署拆分 | xinda_zy 部署侧 |
+| navigation2（约 2.5k★） | 单一职责小包 + 分层验收 | inspect_robot_ws 包拆分粒度 |
+| ros2_control（约 1k★） | `hardware_interface` 与 controller 分离 + mock hardware 使控制逻辑可纯单测 | `insp_base_driver` / `rosclaw` TDD 化 |
+| LangGraph（约 30k★） | checkpointer 持久化 + interrupt 人工审批 + time-travel 回放 | 卡状态机与 `approval` 字段 |
+| Letta/MemGPT（约 21k★） | 三层记忆 + sleep-time 离线反思 | lessons 双轨（见 `06` §2/§2.1） |
+| OpenAI Agents SDK | handoff 即工具、guardrail 并行校验 | 分派协议与 `risk_level` 闸门（见 `04`） |
+
+> navigation2 的 `launch_testing` 在 inspect_robot_ws **实测不存在**
+> （`08_四项目勘察事实清单_Phase2.md` §1「测试」表：没有 `launch_testing`），
+> 因此它是**方向**而不是现状引用；该行保留只为说明"小包 + 分层验收"这一粒度来源。
+
+2026 趋势裁定：工具层走 MCP、状态层走 checkpoint、经验层走可版本化 memory 文件——
+本机 agentops 已天然符合，继续沿用。
 
 ## 5. 验收证据写法（把方法变成可判定的卡）
 

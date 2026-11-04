@@ -18,6 +18,35 @@
 角色的可写范围是**卡上写的**，不是提示词里"劝"的。`allowed_paths` 之外的任何改动，
 执行器一律判 `denied` 并丢弃 worktree——角色边界由代码保证，不由措辞保证。
 
+## 1.1 七个角色 → 卡上 `owner` 的实际取值（不可混用）
+
+编制层是七个**职责**，schema 层是五个**枚举值**，两边不是一一对应。
+v1 战役方言的 `owner` 受枚举硬约束（复算：
+`python3 -c "import json;print(json.load(open('agentops/schemas/backlog.json'))['properties']['tasks']['items']['properties']['owner']['enum'])"`），
+填错直接校验失败；v2 中枢方言的 `owner` 是自由字符串，靠本节口径约束。
+
+| 角色（编制） | v1 `owner` 合法值 | 说明 |
+|---|---|---|
+| 参谋部 strategy | `architect` | 上下文地图、术语表、ADR |
+| 工兵营 boundary mining | `engineer` | 只写测试目录，靠 `allowed_paths` 收窄 |
+| 突击队 implementation | `engineer` | 与工兵营同值，用 `allowed_paths` + 卡号区分 |
+| 辎重队 migration | `engineer` | 迁移脚本与装配；数据不可逆 → `risk_level` 通常 `human` |
+| 宪兵队 gate & guard | `reviewer` | 门禁与守卫自身的改动属 human 级，通常只出 patch |
+| 史官 lessons | `documenter` | 候选教训 → 用例 → `lessons.yaml` |
+| 人类司令 | **不派卡** | 司令的产出落在卡面 `approval` 字段，不作为 `owner` 取值 |
+| （编排者，非战斗角色） | `coordinator` | 拆卡、推进状态机、收口；v1 枚举里的第五个值 |
+
+三点注意：
+
+- `coordinator` 在 v1 枚举里存在，但**不在七个战斗角色之内**——它是编排位。
+  把编排卡（如 `FC-02`）的 owner 写成 `engineer` 会让"执行者≠评审者"这条失去意义。
+- 工兵营/突击队/辎重队共用 `engineer` 值，**区分它们靠 `allowed_paths` 而不是靠 owner**。
+  这是 v1 枚举粒度不足的既成事实；不要为了"看起来更细"去改枚举——改枚举 = 改契约，human 级。
+- hermes profile 侧只有 `engineer` / `reviewer` / `readonly` 三份定义
+  （`ls hermes_dispatch/profiles/`），**比 owner 枚举少两个**（`coordinator`/`architect`/
+  `documenter` 无同名 profile）。按调度协议"profile 缺位即失败"，这三类卡落地前要补
+  profile 或显式改派，不能靠默认 profile 蒙过去。
+
 ## 2. 执行者 ≠ 评审者（不可协商）
 
 - 写代码的 CLI 不评审自己的产出；编排者评审，人类批准。

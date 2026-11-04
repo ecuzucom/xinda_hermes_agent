@@ -1,5 +1,11 @@
 # 作战状态快照 — Phase 1（2026-11-03）
 
+> **层定位**：这是**时点快照**（记录层，`docs/README.md` §1），只追加不改写。
+> 想知道**现在**打到哪一步，看三条现役真源：
+> `registry.legion.yaml`（战线真值表）+ `python3 scripts/legion_preflight.py`
+> （逐战线台账预检，实测 `PREFLIGHT_OK divisions=3`）+ `05_待批卡方案简报.md`（人类闸门队列）。
+> 本文里凡与 `08_四项目勘察事实清单_Phase2.md` 冲突的数字，以 08 的实测口径为准。
+
 | 战线 | Phase 1 结果 | 关键提交 | 门禁真值 |
 |---|---|---|---|
 | inspect_robot_ws | AG-15..18 四卡登记 + **AG-17 执行完成**：patrol 决策逻辑抽 `PatrolPlanner`（新 270 行纯 stdlib，阈值全由调用方注入），RED 51 例先行→包内 80 passed、合跑 118 passed，12 场景新旧输出逐字等价对账；零新增绿→红 | `509a666` 登记 / `ef01fe6` 执行（develop, 未push）| BACKLOG_OK tasks=18 {done:14, planned:3, review:1}；ci/static.sh 532 passed/1 skipped/1 failed——唯一红为他人 WIP 引起的 doc/05 数字漂移，与基线逐字一致 |

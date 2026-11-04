@@ -52,6 +52,25 @@
 要么置 `retired`，`lessons.check()` 会把"过期仍 active"报成 FAIL ——
 经验库也会腐坏，不复核就是假资产。
 
+### 2.1 候选轨有两个落点，别当成两份经验库
+
+| 轨 | 位置 | 谁写 | 形态 | 复算/巡检 |
+|---|---|---|---|---|
+| 候选·机器轨 | `state/<pid>/lesson_candidates.jsonl` | `extract.py` 自动 | 按 symptom 归一化哈希去重，允许脏 | 该目录 gitignore，换机重来 |
+| 候选·人读轨 | `docs/03_自我学习日志.md` | 编排者手工登记，编号 `HC-xx` | 症状/根因/修复/是否钉住，供人类复核 | `状态` 列里 `pinned` 必须能查到真实存在**且已被 git 跟踪**的守卫文件或测试（`HC-06`） |
+| 正式·v2 | `projects/<pid>/lessons.yaml` | `lessons.promote()` | 带 `evidence_path`/`case`/`commit`/`expires_at` | `python3 -m agentops_hub.loop --check` 的 lessons 段 |
+| 正式·v1 | `agentops/memory/lessons.yaml`（**gitignore**，模板 `lessons.example.yaml` 在库） | `memory/check.py` 巡检 | 同 schema 的 v1 形态 | `python3 -m agentops.memory.check`；不铺现场时用 `--file agentops/memory/lessons.example.yaml` 也能复算 → `LESSONS_OK count=5` |
+
+两条口径：
+
+- 人读轨不是第四份库，它是**晋升前的评审队列**：`HC-xx` 一旦钉住用例，就要在 v1/v2
+  正式轨里落条目；只写日志不落库 = 该教训事实上没被收编（`docs/README.md` §4 第 1 条）。
+- **模板必须自证**：`lessons.example.yaml` 里每条 `case`/`evidence_path` 都要在同一份干净克隆里存在，
+  且 `memory.check --file <模板>` 要输出 `LESSONS_OK`。这两条已进门禁
+  （`tests/test_doc_facts.py`，钉住教训 `HC-12`——它的原罪是把下游项目的实例当模板拷贝）。
+  v1 正式轨文件不入库仍是刻意设计（运行现场），但复算入口已经从 `lessons.yaml` 挪到 `--file <模板>`，
+  不再需要"按断口表人肉绕"。
+
 ## 3. KPI 五项与"只降不升"口径
 
 | KPI | 定义 | 方向 | 谁采集 |
@@ -59,7 +78,7 @@
 | 边界债务数 | 静态契约用例的违规条数（文件+行号清单长度） | **只降不升** | 工兵营卡的 evidence 输出 |
 | 死代码占比 | 不参与编译/未被构建图纳入的主代码比例 | 只降不升 | 模块裁决卡 |
 | 纯核覆盖率 | "零框架依赖领域核"的单测覆盖率 | 只升不降 | 门禁覆盖率执行 |
-| 门禁基线 | 静态用例通过数（例：基线 529 passed） | **只升不降**，低于基线即 FAIL | `runs.jsonl` + 周报 |
+| 门禁基线 | 静态用例通过数（示例：某项目基线 532 passed） | **只升不降**，低于基线即 FAIL | `runs.jsonl` + 周报 |
 | 卡返工率 / 评审驳回率 | 同 task 首条记录非 ok 的比例 / review 退回 in_progress 的比例 | 只降不升 | `runs.metrics()` |
 
 三条口径纪律：

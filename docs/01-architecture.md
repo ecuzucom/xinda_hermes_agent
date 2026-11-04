@@ -1,7 +1,8 @@
 # 01 · 架构与真源优先级
 
 > 本文回答两个问题：**这套东西分几层**，以及**两层文档说法不一致时听谁的**。
-> 命令速查见 [`../README.md`](../README.md)，卡字段语义见 [`02-card-schema.md`](02-card-schema.md)。
+> 命令速查见 [`../README.md`](../README.md)，文档索引见 [`README.md`](README.md)，
+> 卡字段语义见 [`02-card-schema.md`](02-card-schema.md)。
 
 ## 1. 六层结构
 
@@ -43,7 +44,36 @@
    → 失败即 revert + 配置快照还原 → runs.jsonl 记账 → 候选教训 → 补用例卡
 ```
 
-## 2. 模块地图（可开源投影里的 14 个模块）
+## 2. 顶层包地图：四个包 + 三处配置真源
+
+六层是**职责分层**，不是目录分层。仓库里真实的顶层形态如下
+（复算：`ls -d */`，模块数 `ls agentops_hub/*.py | grep -v __init__ | wc -l` = 13）：
+
+| 顶层 | 职责 | 许可 | 与六层的关系 |
+|---|---|---|---|
+| `agentops/` | **v1 框架**：项目内闭环（loop/plan、guard、evals、memory、checks、inventory、report、runs、skills、upstream） | MIT（历史快照，见 `LICENSE-MIT`） | L3/L4/L5/L6 的 v1 实现 |
+| `agentops_hub/` | **v2 中枢**：workspace 级自迭代（config/plan/executor/guard/release/evals/extract/lessons/runs/report/selfupdate/loop/util，13 模块） | Apache-2.0 | L1~L6 的 v2 实现 |
+| `hermes_board/` | **只读观察子系统**：采集各 agent CLI 会话转录/事件流 → 八态收口 → 归因 → KPI → Web 看板（纯标准库，不写任何被观察仓） | Apache-2.0 | 不在六层执行链内；为 L6 提供观测输入 |
+| `oagent/` | 本地小模型 agent（chat/run/sessions/models/reflect/lessons），`lane: local` 档的被派发方之一 | Apache-2.0 | 执行链末端的一个 CLI，不是编排层 |
+| `gate/` `evals/` `policies/` `schemas/` `templates/` `examples/` `scripts/` `bin/` | 门禁脚本、golden 评测集、路径红线、schema 真源、模板、示例夹具、伴生工具、安装入口 | — | L4/L5 的落点 |
+| `registry.legion.yaml` | 战线登记表（divisions：谁执行、拿什么门禁、真源在哪、当前缺口） | — | 用 `scripts/legion_check.py` 对账，`drift=0` 才算数 |
+
+### 2.1 v1 与 v2 的关系（读者最容易搞错的一点）
+
+两套框架**同时在册**，不是"旧的已被取代"：
+
+- **v1（`agentops/`）是被三个目标项目实际使用的方言**——三战线台账
+  （`AG-15`、`XD-01`、`YY-01.5`、`FC-01`）全部按 `agentops/schemas/backlog.json` 校验，
+  由 `scripts/agent_loop_tick.py` + hermes profile 派单。
+- **v2（`agentops_hub/`）是中枢化重做**：多项目 workspace 级、worktree 隔离、
+  ff-merge + 回滚网、`lane` 分档、golden 评测集在 `evals/cases/`。卡 ID 用 `T-` 前缀。
+- **判据**：`plan --check` 该敲哪一条，取决于台账用哪套 schema（见 `02-card-schema.md` §0）。
+  两套的字段集、ID 正则、`owner` 是否受枚举约束**都不相同**，混用会写出校验不过的卡。
+- 收敛方向（尚未完成，属规范层主张）：v2 吸收 v1 的 `checks/`（暂存压力、阈值单源、
+  MCP 面漂移）与 `inventory`，v1 停止新增能力只接受修复。任何一侧的能力迁移都必须
+  带来一张卡 + 一次评测复算，不许顺手改。
+
+## 3. 模块地图（v2 中枢的 13 个模块）
 
 | 模块 | 职责 | 关键不变量 |
 |---|---|---|
@@ -61,19 +91,21 @@
 | `loop.py` | 把上面这些串起来 + `--check` 体检 | 全局锁 `state/loop.lock`，单写者 |
 | `util.py` | 原子写、schema 校验、git 子进程封装 | 纯标准库 + pyyaml + jsonschema，缺依赖硬失败 |
 
-## 3. 真源优先级与冲突裁定
+## 4. 真源优先级与冲突裁定
 
 多层文档必然互相矛盾。裁定顺序**固定**，从高到低：
 
 ```
 1. 安全红线（不可协商，人与 agent 同等生效）
-2. policies/<id>.yaml + projects.yaml      ← 机器可判定的那一半
-3. 项目自身的 AGENTS.md / doc/             ← 项目层工程规范
-4. 方法层主张（05-ddd-tdd-method.md）
-5. 波次建议 / 排期（本仓不含真实排期）
+2. policies/<id>.yaml + projects.yaml + schemas/   ← 机器可判定的那一半
+3. 项目自身的 AGENTS.md / doc/                     ← 项目层工程规范
+4. 本仓规范层文档（01~07、09-glossary、adr/）       ← 长期口径，含方法层主张（05）
+5. 本仓记录层文档（00_~09_）                        ← 时点快照，只追加不改史
+6. 波次建议 / 排期（本仓不含真实排期）
+7. 任何会话里的口头约定                             ← 最低；不落卡就不算数
 ```
 
-三条配套规则：
+四条配套规则：
 
 - **能落进 (2) 的绝不留在 (4)**。一条约束若能写成 `tiers`/`redlines`/静态用例，
   就必须写成那样；写在文档里的约束一周后会被绕过（本框架的第一批事故就是这么来的）。
@@ -81,8 +113,11 @@
   改成 auto；想改只能改 `policies` 本身，而改 `policies` = human 级 + 人工签字。
 - **同一事实只允许一个真源**。`projects.yaml` 里的 `repo`/`gates` 是唯一口径；
   文档里复述命令时必须能被 `cat projects.yaml` 对账，漂移即为缺陷（见 06 的 KPI）。
+- **规范层与记录层各管一段**（`NN-kebab.md` vs `NN_中文.md`，见 [`README.md`](README.md) §1）。
+  记录层是时点快照，只追加与就地加 ⚠ 更正注记，不改写历史；规范层是长期口径，
+  改它等于改以后所有卡的判据。记录层里的实测若推翻规范层数字，**以实测为准并回改规范层**。
 
-## 4. 编排层与方法层的关系
+## 5. 编排层与方法层的关系
 
 编排层管"派与收"，方法层管"怎么改才不返工"。方法层**不改写**编排层的结构章节
 （架构图、SOP、红线），只在其 SOP 之上追加波次与角色编制。落到仓库里就是：

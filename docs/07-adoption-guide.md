@@ -4,14 +4,31 @@
 > 全程可复算：每一步都给出校验命令，校验不过就不要往下走。
 > 路径约定：下文 `<HUB>` 指本仓根目录（中枢状态根由环境变量 `AGENTOPS_HUB` 决定）。
 
+## 第 -1 步 · 先选方言（两分钟，选错等于全部重来）
+
+`projects.yaml` 的 `backlog` 字段指向的卡库，必须是**中枢方言**：
+schema `schemas/backlog.json`、卡 ID `^T-[A-Za-z0-9_-]+$`、必填 13 项（含 `priority`）、
+`lane` 事实必填。校验命令是 `python3 -m agentops_hub.plan --file <卡库> --check`。
+
+如果目标项目已经在跑 **v1 战役方言**（卡 ID `AG-17`/`XD-01`/`YY-01.5` 这类，
+schema `agentops/schemas/backlog.json`，由 `scripts/agent_loop_tick.py` + hermes profile 派单），
+**不要把它直接填进 `projects.yaml`**——`--check` 会因 ID 与必填集不匹配而拒。
+两条正路（差异全表见 [`02-card-schema.md`](02-card-schema.md) §0）：
+
+- **继续走 v1**：项目留在 tick 链上，中枢只登记 `enabled: false` 的观察位；
+- **迁到 v2**：补 `priority`/`lane`、按需改 ID 前缀，再 `git mv` 卡库路径并登记。
+  迁移本身是一张 `confirm` 级卡，产出是"同一批卡在新 schema 下 `--check` 通过"。
+
 ## 第 0 步 · 先决条件（30 秒）
 
 ```bash
 python3 -c "import yaml, jsonschema"          # 缺就 pip install pyyaml jsonschema
-python3 -m agentops_hub.evals                  # 守卫自证：12 条用例应全绿、deny ≥ 6
+python3 -m agentops_hub.evals                 # 守卫自证：实测 EVALS_OK total=12 deny=9 min_deny_ok=True
 ```
 
 评测集红了就先别接入任何项目：守卫不可信时，自动闭环每合一张卡都在放大风险。
+（复算命令与基线数字的对应关系见 `03-gate-rules.md` 附二；v1 套件是另一条命令，
+输出形态为 `AGENT_EVAL_OK cases=14 deny=10`。）
 
 ## 第 1 步 · 登记项目（`projects.yaml`）
 
@@ -111,3 +128,40 @@ python3 -m agentops_hub.loop --project <id> --dry-run --no-llm          # 全链
 | 一个卡搬 800 个文件 | 越界 + 不可评审 | 拆成"新增 → 切换 → 删除"三张，每张 ≤ 400 行 / ≤ 20 文件 |
 | 复制他人 policies | 红线全是空话 | tiers 必须按自己的目录树重写，redlines 必须能注入一条即红 |
 | `allowed_paths` 写了仓外绝对路径 | 结构性不可验收 | R9 路径复测：先改卡再派单 |
+
+## 全新克隆的已知断口（2026-11-04 实测；#4 已修并被用例钉住）
+
+`HC-07` 那类"部署产物与版本控制内容混在同一加载路径"的问题**又出现四次**，
+以下是可复算的真值，接入前先看，别当成自己配错了：
+
+| # | 现象 | 复算命令 | 根因 | 绕法 |
+|---|---|---|---|---|
+| 1 | v1 卡库校验崩栈 | `python3 -m agentops.loop.plan --check` → `FileNotFoundError: .../agentops/loop/backlog.yaml` | `backlog.yaml` 被本仓 `.gitignore` 判为运行现场（只入库 `backlog.example.yaml`），加载路径没有 example 回退 | 先 `cp agentops/loop/backlog.example.yaml agentops/loop/backlog.yaml` → `BACKLOG_OK tasks=14 status={'done': 14}` |
+| 2 | v1 清单机判失败 | `python3 -m agentops.inventory` → `INVENTORY_ERROR: .../agentops/registry.yaml` | `inventory.py` 硬读 `agentops/registry.yaml`，该文件**既不在库也没有 `.example`**（只有 `agentops/schemas/registry.json`；`agentops/upstream/registry.example.yaml` 是另一张表，别拿它顶） | 按 schema 现造一份，或改用 `scripts/legion_check.py`（它读入库的 `registry.legion.yaml`，输出 `LEGION_OK divisions=3 drift=0`） |
+| 3 | v1 教训库巡检崩在同一处 | `python3 -m agentops.memory.check` → `LESSONS_ERROR: .../agentops/memory/lessons.yaml` | 同 #1：`lessons.yaml` 被 gitignore，旁边有 `lessons.example.yaml` 但加载路径不回退 | `cp agentops/memory/lessons.example.yaml agentops/memory/lessons.yaml` → `LESSONS_OK count=5`（模板自洽性见 #4，已修）；不铺现场也可用 `--file agentops/memory/lessons.example.yaml` 直接复算 |
+| 4 | ~~教训模板自身在本仓永不自洽~~ **已修（2026-11-04）** | `python3 -m agentops.memory.check --file agentops/memory/lessons.example.yaml` → `LESSONS_OK count=5` | 与 #1~#3 不同因：原模板是**从 inspect_robot_ws 实例拷贝**的，5 条 `case:` 写的是那个项目的 `tests/static/` 布局，而本仓测试在 `tests/test_*.py`——模板指向的钉住用例在克隆里根本不存在，于是这条巡检对新环境**逻辑上不可能变绿**（教训 `HC-12`） | 已重写为本仓自证的五条（L-01~L-05，逐条 case/evidence 都指本仓在库文件），并由 `tests/test_doc_facts.py::test_lessons_example_is_self_consistent` + `test_memory_check_is_green_on_the_example_template` 钉住；下游原始教训仍在其仓内 `agentops/memory/lessons.yaml`，未丢失 |
+| 5 | 中枢体检崩栈而非报 FAIL（**本机配置专属，不是克隆障碍**） | `python3 -m agentops_hub.loop --check`：裸克隆 → `FileNotFoundError: .../projects.yaml`；`cp templates/projects.example.yaml projects.yaml` 后 → 可读的 `CHECK_FAILED projects=2 evals=12 deny=9`；换成本机手写过的 `projects.yaml` → 未捕获的 `yaml.scanner.ScannerError` | ① `check_all()` 只捕 `(ValueError, OSError)`，而 PyYAML 抛的 `ScannerError` 不属于二者；② 本地 `projects.yaml` 里某战线的 `backlog:` 仍指向一份 **Markdown 报告**而非 YAML 卡库 | 把 `backlog:` 指到真 YAML 卡库；根治是 `check_all` 捕 `YAMLError` 并打 `FAIL <pid> backlog: ...` 行（教训 `HC-10`） |
+
+#1/#2/#3 是**同一个根因的再次复发**：把"本机跑出来的配置"和"版本控制里的模板"
+混在同一个加载路径上，且加载器不做 example 回退。`HC-07` 已经在 `agentops/guard`
+这一处修好（回退 + stderr 告警 + 3 条用例钉住），另外三处待同样处理。
+#4 是同一族问题的**下一层**，也已修：就算回退补上，模板内容本身还得自指自洽——
+判据是「模板里每个 `case:`/`inputs:` 路径都能在同一次克隆里 `ls` 到」，
+这条现在是 `tests/test_doc_facts.py` 的断言之一，不再靠人记。
+
+即便带着 #1~#3/#5，**全量门禁仍然可过**：`bash scripts/all_gate.sh` 在干净克隆上实测
+`SECRET_SCAN_OK` + `AGENT_EVAL_OK` + `LEGION_OK` + `PREFLIGHT_OK` → `ALL_GATE_OK`
+（pytest 通过数的快照只在 [`../README.md`](../README.md) 快速开始节维护，此处不复述，免得两处各漂各的），
+因为 `all_gate` 走的是入库真源（`registry.legion.yaml` + `tests/`），不碰 #1~#5 那几条本地命令。
+对外承诺要以 `all_gate.sh` 为准，别把 README 里的单条命令当门禁。
+
+第 2/#5 条还暴露一个**真源覆盖面缺口**：`scripts/legion_check.py` 的 `drift` 只校验
+`registry.legion.yaml` 内部字段的路径存在性（读它的 `main()` 可确认），
+**不比对 `projects.yaml` 与 registry 是否指向同一份卡库**。上面那条"backlog 指向 md"
+就是两边各指一处而 `drift=0` 照样绿——登记面的一致性要自己守：
+
+```bash
+# 两条口径同看一眼：registry 里的 ledger vs projects.yaml 里的 backlog
+python3 scripts/legion_check.py
+python3 -c "import yaml;d=yaml.safe_load(open('projects.yaml'));[print(p['id'],p.get('backlog')) for p in d['projects']]"
+```

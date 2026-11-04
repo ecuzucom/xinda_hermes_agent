@@ -7,7 +7,9 @@
 #     真源模板是 templates/projects.example.yaml（docs/07 第 1 步就是这么教的）；
 #   - scripts/check_privacy.py 把 /home/... 与账号名判为私有信息，因此任何
 #     "带本机路径的生成物"一旦入库，发布前扫描必然变红——忽略它才是自洽的。
-# 要提交一份可发布的快照请用 scripts/sanitize_and_pack.sh（NOTICE 里点名那条）。
+# 发布快照不需要单独的打包脚本：脱敏由 scripts/secret_scan.py、scripts/check_secrets.py
+# 与 scripts/check_privacy.py 三道门把关（scripts/all_gate.sh 第一步就是 secret_scan）。
+# 旧版本这里点名过一个从未入库的打包脚本，已登记为教训 HC-11（见 docs/03_自我学习日志.md）。
 # ============================================================
 
 # —— 中枢运行现场（闭环产物，绝不入库）——

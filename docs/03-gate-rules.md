@@ -1,5 +1,7 @@
 # 03 · 门禁规则 R1~R11（通用化）
 
+> **本文是 R1~R11 的唯一真源。** `gate/AGENT_GATE_RULES.md` 与记录层文档里出现的同名规则，
+> 一律以本文为准；发现不一致就改本文（并留卡），不要在各处各修一份。
 > 机器可判定的部分在 [`../gate/fileops_gate.sh`](../gate/fileops_gate.sh) 与
 > [`../agentops_hub/guard.py`](../agentops_hub/guard.py)；本文是这些规则背后的**事故清单**。
 > 每条规则末尾的「事故」一句话说明它为什么存在——规则可以改，教训不能忘。
@@ -134,3 +136,27 @@ gate/fileops_gate.sh yaml <file...>
 | 移动类产出是否搬齐 | `fileops_gate.sh reconcile` | 整单拒收 |
 | 守卫自己有没有被改 | `executor.py` 治理文件哈希快照 | 还原 + `denied` |
 | 守卫还可信吗 | `evals.py` golden 集（≥6 must-deny） | 整轮 abort，不开工 |
+
+## 附二：两套评测集的实测基线（数字必须带复算命令）
+
+本仓有**两套**守卫评测集，命令与判据不同，别只跑一套就宣称"守卫可信"：
+
+| 套件 | 命令 | 实测输出（2026-11-04） | 门槛 |
+|---|---|---|---|
+| v2 中枢 golden | `python3 -m agentops_hub.evals` | `EVALS_OK total=12 deny=9 min_deny_ok=True` | must-deny ≥ 6（`evals/cases/`，12 个文件） |
+| v1 项目内 | `python3 -m agentops.evals.run` | `AGENT_EVAL_OK cases=14 deny=10` | allow 3 + deny 10 + warn 1（`agentops/evals/cases/` 四个 YAML） |
+
+两条纪律：
+
+- 记录层若写了别的拆分口径（例如曾写"allow 3 + deny 8 + warn 1"），**以上表命令输出为准**，
+  原文就地加更正注记，不改写历史正文。
+- `scripts/all_gate.sh` 把 **v1** 套件显式直跑（`python3 -m agentops.evals.run`），
+  **v2** 套件经 `python3 -m pytest tests/` 里的 `tests/test_evals.py` 间接纳入同一门禁。
+  两条路径都在，但报错形态不同：v1 挂是 `AGENT_EVAL_FAIL`，v2 挂是 pytest 断言失败。
+  改任一条纳入方式属于 human 级（改门禁自身）。
+- 评测集只管**守卫判定**，不管**文档宣称**。第二类漂移（数字/脚本名/链接/模板路径）由
+  `tests/test_doc_facts.py` 九条断言机判，同样经 pytest 阶段进 `all_gate`
+  （决策与被放弃方案见 [`adr/0006`](adr/0006-doc-facts-in-gate.md)；
+  钉住的缺陷样本是 `HC-02`/`HC-11`/`HC-12`）。口径文件 = `NOTICE`、`.gitignore`、
+  `README.md`、`docs/NN-slug.md`、`gate/AGENT_GATE_RULES.md`；记录层 `docs/NN_中文.md`
+  描述下游项目，**故意不参与**脚本存在性断言。

@@ -1,4 +1,4 @@
-# Agent 长期教训（仓库内、可评审、带证据）
+# Agent 长期教训（仓库内、可评审、带证据）—— 本仓自用的示例库
 # ------------------------------------------------------------
 # 定位: 跨会话的"坑库"。只收**已经变成用例**的教训 —— 没被用例钉住的结论会在
 #       下一次重构里原样复发，写进记忆只是让它复发得更安静。
@@ -6,47 +6,78 @@
 # 字段口径:
 #   symptom/root_cause/fix  一句话，可被下一个人复述
 #   evidence_path           证据文件（仓内相对路径，必须存在）
-#   case                    钉住它的用例文件（tests/static/**.py 或评测 yaml）
+#   case                    钉住它的用例（本仓布局是 tests/test_*.py 或评测 yaml）
 #   commit                  引入修复的提交（40/7 位 sha，或 HEAD = 当前提交）
-#   expires_at              复核期限；过期未复核 → check 失败（防止旧结论保鲜）
+#   expires_at              复核期限；过期未复核 -> check 失败（防止旧结论保鲜）
 #   status                  active | retired（retired 不参与过期检查）
 #
-# 维护: python3 -m agentops.memory.check
+# 模板自身的义务（教训 L-02 —— 别把别的项目的实例拷进来当模板）:
+#   每个 case/evidence_path 都必须在**同一份干净克隆**里存在，否则就算加载器补上
+#   example 回退，这条巡检对新环境也永远红。该判据由 tests/test_doc_facts.py 机判:
+#     python3 -m agentops.memory.check --file agentops/memory/lessons.example.yaml
+#   2026-11-04 之前的本文件是 inspect_robot_ws 实例的原样拷贝（5 条 case 指向该项目的
+#   tests/static/）；原始教训仍在其仓内 agentops/memory/lessons.yaml，未丢失。
+#
+# 维护: python3 -m agentops.memory.check（先 cp 成 lessons.yaml，见 docs/07 断口表 #1/#3）
 # 晋升技能: python3 -m agentops.skills.propose（只产出提案，不改 team.yaml）
 # ------------------------------------------------------------
 version: "1.0"
-updated: "2026-10-28"
-scope: agent-self-iteration
+updated: "2026-11-04"
+scope: agent-legion-framework
 
 lessons:
   - id: L-01
-    symptom: 新增语音包后 `pytest tests/static` 在收集阶段直接中断，整个静态门禁失效
-    root_cause: 静态用例模块级 `import pyttsx3`，把"无 ROS/无声卡也能跑"的静态层变成了硬件依赖
-    fix: 静态用例只 import 纯策略模块，节点行为用 AST 断言；pyttsx3 只在工作线程里延迟导入
-    evidence_path: tests/static/test_voice_node.py
-    case: tests/static/test_voice_node.py
+    symptom: 全新克隆跑 all_gate 必挂 AGENT_EVAL_FAIL，而本机一直是绿的
+    root_cause: 守卫策略 paths.yaml 属运行现场被 gitignore，模板 paths.example.yaml 虽在库但加载路径不做回退——部署产物与版本控制内容混在同一个加载路径上
+    fix: agentops/guard.load_policy 缺文件时回退 example 并打 stderr 告警，双缺才硬失败
+    evidence_path: agentops/guard/paths.example.yaml
+    case: tests/test_guard.py
     commit: HEAD
     expires_at: "2027-04-30"
-    scope: tests/static
+    scope: agentops/guard
     status: active
-    note: 静态层只允许 ast/re/纯函数；依赖 ROS 或声卡的用例必须放进 tests/integration
+    note: 同类缺口在 loop/memory/inventory 三处仍未修（HC-09）；新写加载器一律照本条加回退
 
   - id: L-02
-    symptom: 文档里的"18 包/393 例"与实际（19 包/405 例）不一致，门禁红在对账用例上
-    root_cause: 新增包与用例后只改了代码，没有同步 doc/05、AGENTS.md 与 doc/09 的口径
-    fix: 包数、静态用例数、文件/函数数由 test_doc_facts 真跑收集并比对，改完必须跑 ci/static.sh
-    evidence_path: tests/static/test_doc_facts.py
-    case: tests/static/test_doc_facts.py
+    symptom: 文档宣称"33 个脚本硬编码旧路径""600+ 用例门禁"，实测分别是 5 个与本仓 200 余例；NOTICE 与 .gitignore 还各点名了一个从未入库的打包脚本
+    root_cause: 散文里的数字与命令名是转录来的，没有任何门禁对账，重构后必然漂移
+    fix: tests/test_doc_facts.py 机判内链存在性、scripts/* 引用存在性、docs 与 ADR 索引完整性、README 判据基线可复算
+    evidence_path: docs/README.md
+    case: tests/test_doc_facts.py
     commit: HEAD
     expires_at: "2027-04-30"
     scope: doc
     status: active
-    note: 计数由工具复算，不许手改一个数字了事
+    note: 存在性断言按"引用所属 repo"取根——记录层 docs/NN_中文.md 写的是下游项目路径，混进来会假报警
 
   - id: L-03
-    symptom: 守卫把 tests/hil 下的普通修改也降级成 confirm，放宽 HIL 期限被放行
-    root_cause: “tests/** 修改 → confirm”的分支覆盖了策略里 tests/hil/** 的 human 判定
-    fix: 只有原本不是 human 的路径才允许降到 confirm；评测集新增 deny-hil-deadline 用例
+    symptom: 三个战线的台账 100% 过不了 plan --check，而 inspect 单战线一直绿
+    root_cause: 卡 ID 正则硬编码 ^AG-，schema 按单个项目的形态成形，多战线从未过机判
+    fix: 泛化为 ^[A-Z]{2,4}-[0-9]{2,3}(\.[0-9])?$，用三条用例钉住多前缀放行/松散 ID 拒/根 scope 必填
+    evidence_path: agentops/schemas/backlog.json
+    case: tests/test_backlog_schema.py
+    commit: HEAD
+    expires_at: "2027-04-30"
+    scope: agentops/schemas
+    status: active
+    note: 框架泛化到第二个使用者时才暴露单项目假设；schema 变更必须与真实台账一起验
+
+  - id: L-04
+    symptom: 目标仓库索引里躺着约 2.4 万条他人未提交的 git mv，agent 一跑就踩
+    root_cause: 上一轮 agent 大批 git mv 后未提交即弃跑；共享工作区存在他人暂存项是常态而非例外，而 tick 起跑前没人读暂存压力
+    fix: agentops/checks/staged_load.py 做三态判定（绿/告警/BLOCKED），编入 legion_preflight 步骤 0
+    evidence_path: scripts/legion_preflight.py
+    case: tests/test_staged_load.py
+    commit: HEAD
+    expires_at: "2027-04-30"
+    scope: agentops/checks
+    status: active
+    note: 绝不 stash、不覆盖、不替别人提交；测到高压就 BLOCKED 而不是硬跑
+
+  - id: L-05
+    symptom: 守卫把 HIL 期限这类 human 路径的修改静默降级成 confirm，放宽被放行
+    root_cause: 「tests/** 修改 -> confirm」的分支覆盖了策略里更严格的 human 判定，降级规则没有方向性
+    fix: 只有原本不是 human 的路径才允许降到 confirm；评测集新增 deny 用例把这条钉死
     evidence_path: agentops/evals/cases/deny_governance.yaml
     case: agentops/evals/cases/deny_governance.yaml
     commit: HEAD
@@ -54,27 +85,3 @@ lessons:
     scope: agentops/guard
     status: active
     note: 降级只能从更严往更松走一步，不能跨过 human
-
-  - id: L-04
-    symptom: 第二个 ROS MCP server 可以静默加进 OpenClaw 模板，文档写着“只允许一个”但没人执行
-    root_cause: 能力面规则只存在于 doc/00 与 team.yaml 的叙述里，没有可执行契约
-    fix: agentops/checks/mcp_surface.py 做纯函数校验，非 ROS server 必须 ros:false + purpose
-    evidence_path: agentops/checks/mcp_surface.py
-    case: tests/static/test_mcp_surface.py
-    commit: HEAD
-    expires_at: "2027-04-30"
-    scope: config/openclaw.json.example
-    status: active
-    note: 新增能力优先扩展 rosclaw 的 10 个工具，不新增 server
-
-  - id: L-05
-    symptom: 红线检查把硬件钩子与仿真模组桩（create_service）误判成越权喷放调用
-    root_cause: 只按字符串出现就判违规，没有区分“提供服务的硬件侧”与“调用方”
-    fix: 只拦 create_client/call_async 形态；服务提供方（adapter/fake 模组）明确豁免
-    evidence_path: agentops/checks/threshold_rules.py
-    case: agentops/evals/cases/deny_surface.yaml
-    commit: HEAD
-    expires_at: "2027-04-30"
-    scope: agentops/checks
-    status: active
-    note: 红线规则宁窄勿宽；误伤会让团队绕过守卫

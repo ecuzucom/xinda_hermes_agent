@@ -1,8 +1,40 @@
 # 02 · 任务卡 schema：字段语义与铁律
 
-> 机器真源：[`../schemas/backlog.json`](../schemas/backlog.json)。
-> 本文解释**为什么这么设计**，字段名和枚举值以 schema 为准。
-> 校验：`python3 -m agentops_hub.plan --file <backlog.yaml> --check`
+> 机器真源：[`../schemas/backlog.json`](../schemas/backlog.json)（v2 中枢方言）与
+> [`../agentops/schemas/backlog.json`](../agentops/schemas/backlog.json)（v1 战役方言）。
+> 本文解释**为什么这么设计**，字段名和枚举值以对应 schema 为准。
+> 校验：v2 `python3 -m agentops_hub.plan --file <backlog.yaml> --check`；
+> v1 `python3 -m agentops.loop.plan --check`。
+
+## 0. 先选方言：两种 schema 同时在册
+
+写卡之前必须先回答"这张卡进哪个卡库"，因为**两种方言的必填集、ID 正则、
+`owner` 是否受枚举约束都不相同**（复算：
+`python3 -c "import json;print(len(json.load(open('schemas/backlog.json'))['properties']['tasks']['items']['required']))"`
+= 13；同法读 `agentops/schemas/backlog.json` = 12）。
+
+| 维度 | v2 中枢方言 | v1 战役方言 |
+|---|---|---|
+| schema 文件 | `schemas/backlog.json` | `agentops/schemas/backlog.json` |
+| 卡库位置 | `projects/<id>/backlog.yaml` | 各战线仓内 `agentops/loop/backlog.yaml` |
+| 必填字段 | **13**（含 `priority`） | **12**（`priority` 可选） |
+| `id` 正则 | `^T-[A-Za-z0-9_-]+$` | `^[A-Z]{2,4}-[0-9]{2,3}(\.[0-9])?$` |
+| 现网实例 | `T-YIYE-DOC-001`、`T-LC-UNTRACKED-GATE-01` | `AG-17`、`XD-01`、`YY-01.5`、`FC-02` |
+| `owner` | 自由字符串（取值见 `04` §1） | **枚举 5 值**：`coordinator`/`architect`/`engineer`/`reviewer`/`documenter` |
+| `lane` | 有枚举（`local`/`complex`），事实必填 | **无此字段**（分派由 hermes profile 承担） |
+| 文件级必填 | 无 | `version` + `scope` + `tasks` |
+| `additionalProperties` | `false` | `false`（两种一致：拼错字段名必被拒） |
+
+三条口径：
+
+1. **ID 前缀不是装饰**。`^[A-Z]{2,4}-` 这条泛化（commit `f92539f`）是为了让多战线台账
+   能过同一份 schema——此前硬编码 `^AG-` 单前缀，导致 `XD`/`YY` 台账 100% 过不了
+   `plan --check`（教训 `HC-08`）。子卡用 `.N`（`YY-01.5`）。
+2. **一份卡库只能用一种方言**，混在一份 YAML 里会让 `--check` 报出无法归因的失败。
+3. **v1 卡要升到 v2 中枢跑**时，补齐 `priority` 与 `lane` 再换校验命令；不要指望
+   `schemas/backlog.json` 放行 `AG-17` 这种少位数 ID。
+
+下面 §1~§7 以 **v2 方言**为主叙述（字段语义两种方言基本同名），v1 差异只在表里列出。
 
 ## 1. 必填字段
 

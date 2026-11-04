@@ -62,7 +62,9 @@ Provenance
 The orchestration and DDD/TDD methodology in docs/ was distilled from internal
 multi-agent engineering practice (2026). Private details — host paths, account
 names, internal service endpoints, business module names, and any project's
-source code — were deliberately excluded. Snapshots of this repository are
-produced by `scripts/sanitize_and_pack.sh`, which is expected to be run before
-any publication; `scripts/check_secrets.py` and `scripts/check_privacy.py` are
-the release gates it calls.
+source code — were deliberately excluded. There is no separate sanitising or
+packing step: the release gates themselves are
+`scripts/secret_scan.py` (also the first stage of `scripts/all_gate.sh`),
+`scripts/check_secrets.py` and `scripts/check_privacy.py`. Earlier revisions of
+this file named a packaging script that was never added to the repository; that
+documentation defect is tracked as lesson HC-11 in docs/03_*.md.
