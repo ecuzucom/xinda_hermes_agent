@@ -19,10 +19,12 @@ from .util import dumps, now_iso, scrub_paths
 
 
 def build_summary(conn) -> dict:
-    """一次性拉齐看板核心数据（Web 首页与报告共用）。"""
-    # 先做一轮状态收口：repeat/related 打标是下面 states 出口的依赖，
-    # 独立调用本函数（如 Web 首页）时不能假设 refresh() 已经跑过
-    states.reconcile(conn)
+    """一次性拉齐看板核心数据（Web 首页与报告共用）。
+
+    只读：本函数被 Web 每 30s 轮询调用，绝不能写库（server 的只读契约）。
+    repeat/related 打标与僵死收口发生在 states.reconcile（由 refresh/analyze 驱动），
+    这里只 SELECT 收口后的事实。
+    """
     return {
         "generated_at": now_iso(),
         "kpi": kpi(conn),
@@ -32,6 +34,7 @@ def build_summary(conn) -> dict:
             "rollup": states.rollup(conn),
             "repeat_waste": states.repeat_waste(conn, limit=10),
             "stalled_queue": states.stalled_queue(conn, limit=10),
+            "recurring_failures": states.recurring_failures(conn, limit=10),
         },
         "issues": fetch_all(
             conn, "SELECT category, priority, title, occurrences, suggestion "
@@ -81,6 +84,12 @@ def to_markdown(summary: dict) -> str:
         for r in st["repeat_waste"][:10]:
             lines.append(f"- `{scrub_paths(str(r['tool_name']))}` × {r['times']} 次"
                          f"（错误 {r['errors']}）← {scrub_paths(str(r['sample'] or ''))[:60]}")
+    if st.get("recurring_failures"):
+        lines += ["", "## 同类复发（教训该沉淀的地方）"]
+        for r in st["recurring_failures"][:10]:
+            state = "已自愈" if r["resolved"] else "仍未解决"
+            lines.append(f"- {state}：`{scrub_paths(str(r['sample'] or ''))[:50]}` "
+                         f"失败 {r['fails']} 次（{scrub_paths(str(r['error_types'] or ''))[:60]}）")
     lines += ["", "## 模型调用分布"]
     for r in k["model_usage"][:12]:
         lines.append(f"- {r['model']}（{r['endpoint_kind']}）× {r['n']}，错误 {r['errs']}，"

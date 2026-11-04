@@ -117,6 +117,8 @@ def reconcile_stale(conn, stale_minutes: int = STALE_AFTER_MIN) -> dict:
 
     两道保险，缺一不可：
     1. 最后事件时间早于 cutoff——刚起的任务不该被判死；
+       plan 任务走 TASK_PARSERS 不经 derive，ended_at 永远为 None；
+       退回 started_at，否则规划清单的僵尸 running 卡永远堆积。
     2. `runs` 表里没有该 run_id 的存活记录——进程探针说还活着就不动它。
     探针表为空时（尚未采集）第 2 条自然放行，只靠时间判定。
     """
@@ -126,11 +128,12 @@ def reconcile_stale(conn, stale_minutes: int = STALE_AFTER_MIN) -> dict:
     reason = f"超过 {stale_minutes} 分钟无新事件且进程探针未报存活"
 
     out = {"tasks": 0, "sessions": 0}
-    for r in fetch_all(conn, "SELECT task_id, run_id, ended_at FROM tasks "
-                             "WHERE status='running'"):
+    for r in fetch_all(conn, "SELECT task_id, run_id, "
+                             "COALESCE(ended_at, started_at) AS last_at "
+                             "FROM tasks WHERE status='running'"):
         if r["run_id"] in alive:
             continue
-        if not r["ended_at"] or r["ended_at"] >= cutoff:
+        if not r["last_at"] or r["last_at"] >= cutoff:
             continue
         conn.execute("UPDATE tasks SET status='interrupted', status_reason=?, "
                      "source_status='running', updated_at=? WHERE task_id=?",
@@ -202,6 +205,38 @@ def stalled_queue(conn, limit: int = 50) -> list[dict]:
               "queued_at, status_reason, detail FROM tasks "
               "WHERE status='queued' ORDER BY COALESCE(queued_at, '') ASC LIMIT ?",
         (limit,))
+
+
+def recurring_failures(conn, limit: int = 20, min_fails: int = 2) -> list[dict]:
+    """同类复发榜：按 instruction_digest 聚合，列出反复带着同一归因失败的工作项。
+
+    README 的核心命题是「同类 bug 反复发生、教训不沉淀」。失败 TopN 按错误类型统计，
+    看不出「是不是同一件事在反复踩坑」；这里以工作项（入参指纹）为轴，一个 digest
+    带归因地失败 ≥min_fails 次才算复发。只数 `error_type` 非空的失败：没有根因归因的
+    终态（多为系统注入的 prompt 或无信号中断）不是「可沉淀的同类 bug」，混进来会把榜
+    变成噪声堆。`resolved=1` 表示同一件事最终成功过（已自愈，排到榜尾），
+    `resolved=0` 表示至今没做成——这才是真正该沉淀成 lesson 的那一类。
+    """
+    rows = fetch_all(
+        conn,
+        f"""SELECT instruction_digest,
+                   MAX(instruction_head) AS sample,
+                   MAX(cli) AS cli,
+                   SUM(CASE WHEN status IN {errors.TERMINAL_SQL}
+                            AND status <> 'success'
+                            AND error_type <> '' THEN 1 ELSE 0 END) AS fails,
+                   SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) AS oks,
+                   GROUP_CONCAT(DISTINCT NULLIF(error_type, '')) AS error_types
+            FROM tasks
+            WHERE instruction_digest IS NOT NULL AND instruction_digest <> ''
+            GROUP BY instruction_digest
+            HAVING fails >= ?
+            ORDER BY SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) > 0,
+                     fails DESC
+            LIMIT ?""", (min_fails, limit))
+    for r in rows:
+        r["resolved"] = 1 if (r["oks"] or 0) > 0 else 0
+    return rows
 
 
 def reconcile(conn, stale_minutes: int = STALE_AFTER_MIN) -> dict:

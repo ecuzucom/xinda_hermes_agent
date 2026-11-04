@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -412,6 +413,29 @@ def test_reconcile_stale_respects_process_probe(tmp_path):
     conn.close()
 
 
+def test_reconcile_stale_uses_started_at_for_plan_tasks(tmp_path):
+    """plan 任务走 TASK_PARSERS 不经 derive，ended_at 永远为 None。
+    若只看 ended_at 就跳过，规划清单里的僵尸 running 卡永远堆积在看板上。
+    应该退回 started_at 做时间判定，这才是真正的「上次见到它的时间」。"""
+    conn = _db(tmp_path)
+    old = norm_ts(time.time() - 3 * 3600)    # 3h 前，超过 STALE_AFTER_MIN=120
+    # plan 卡：ended_at=None，started_at=old，origin=plan
+    upsert_task(conn, {"task_id": "stale-plan", "cli": "qoder-plan", "status": "running",
+                       "started_at": old, "ended_at": None, "origin": "plan"})
+    # segments 任务：ended_at=None 但 started_at=fresh（刚起），不该被动
+    fresh = norm_ts(time.time() - 60)
+    upsert_task(conn, {"task_id": "fresh-plan", "cli": "qoder-plan", "status": "running",
+                       "started_at": fresh, "ended_at": None, "origin": "plan"})
+    conn.commit()
+    res = states.reconcile_stale(conn)
+    assert res["tasks"] == 1, "应该只收口 stale-plan，不动 fresh-plan"
+    assert fetch_one(conn, "SELECT status FROM tasks WHERE task_id='stale-plan'")["status"] \
+        == "interrupted"
+    assert fetch_one(conn, "SELECT status FROM tasks WHERE task_id='fresh-plan'")["status"] \
+        == "running"
+    conn.close()
+
+
 def test_backfill_projects_joins_plan_and_turn_rows(tmp_path):
     conn = _db(tmp_path)
     # plan 卡的 session_key 是 qoder-cn:<sid>，segments 会话是 qoder-cn:<sid>:<run>，
@@ -451,6 +475,53 @@ def test_rollup_separates_terminal_from_work_in_progress(tmp_path):
     assert r["by_origin"]["plan"] == {"queued": 2}
     assert set(r["by_status"]) >= set(states.errors.TASK_STATUSES)
     conn.close()
+
+
+# ── plan 卡 started_at 精度 ─────────────────────────────────────────
+
+
+def test_plan_running_uses_card_mtime_not_begin_at(tmp_path):
+    """in_progress 卡的 started_at 应该是文件 mtime（最后状态更新时间），
+    而不是 biz.begin_at（session 启动时间）——否则僵死判定会拿几小时前的
+    session 时刻来判断一个刚刚还在动的任务。"""
+    d = tmp_path / "sess-mt"
+    d.mkdir()
+    card = d / "5.json"
+    card.write_text(json.dumps({
+        "id": "5", "subject": "测试任务", "description": "",
+        "status": "in_progress", "blockedBy": [],
+        "businessInfo": {"begin_at": "2026-11-01T00:00:00Z", "id": "run-5"}
+    }), encoding="utf-8")
+    # 把文件 mtime 设成 30 分钟前（模拟「刚刚被领取」）
+    recent = time.time() - 30 * 60
+    os.utime(card, (recent, recent))
+    row = parse_tasks(card)[0]
+    assert row["status"] == "running"
+    # started_at 应该用文件 mtime，而不是 begin_at（2026-11-01）
+    assert "2026-11-01" not in (row["started_at"] or ""), \
+        f"started_at={row['started_at']} 仍是 begin_at，应该来自文件 mtime"
+
+
+def test_plan_pending_lease_uses_lease_mtime(tmp_path):
+    """pending+lease 卡的 started_at 用 lease 文件 mtime（领取时间），
+    不用 biz.begin_at（session 启动时间）。"""
+    d = tmp_path / "sess-lm"
+    (d / ".task-locks").mkdir(parents=True)
+    card = d / "6.json"
+    card.write_text(json.dumps({
+        "id": "6", "subject": "租约任务", "description": "",
+        "status": "pending", "blockedBy": [],
+        "businessInfo": {"begin_at": "2026-11-01T00:00:00Z", "id": "run-6"}
+    }), encoding="utf-8")
+    lease = d / ".task-locks" / "6.lease"
+    lease.write_text("pid=1", encoding="utf-8")
+    # lease mtime = 1 小时前（模拟「领取后一直运行」）
+    lease_ts = time.time() - 3600
+    os.utime(lease, (lease_ts, lease_ts))
+    row = parse_tasks(card)[0]
+    assert row["status"] == "running"
+    assert "2026-11-01" not in (row["started_at"] or ""), \
+        f"started_at={row['started_at']} 仍是 begin_at，应该来自 lease mtime"
 
 
 # ── 规划清单 lease 语义 ─────────────────────────────────────────────

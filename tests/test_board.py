@@ -15,6 +15,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from hermes_board import sources as src
+from hermes_board import states
 from hermes_board.adapters import PARSERS
 from hermes_board.adapters.codex import parse as parse_codex
 from hermes_board.adapters.qoder import parse as parse_qoder
@@ -247,4 +248,140 @@ def test_store_idempotent(tmp_path, monkeypatch):
     run_ingest(conn, clis=["codex"], force=True)
     n2 = fetch_all(conn, "SELECT COUNT(*) n FROM tasks")[0]["n"]
     assert n1 == n2  # 强制重采不产生重复行
+    conn.close()
+
+
+# ── 集成：事件流(segments) + 规划清单(plan) 全链路 ────────────────────
+# 新加的两类源走的是与转录源不同的两条契约（TASK_PARSERS 不经 derive），
+# _pipeline 只覆盖 codex/qoder-cn 转录源；segments+plan 经
+# ingest→derive→store→states 回填→八态 rollup 的链路此前是回归盲区。
+
+_PROJECT = "proj-e2e"
+_SESSION = "sess-e2e"
+
+
+def _segments_home(tmp_path: Path) -> Path:
+    home = tmp_path / "home"
+    seg = home / f".qoder-cn/logs/sessions/{_PROJECT}/{_SESSION}/segments/run1.jsonl"
+    seg.parent.mkdir(parents=True, exist_ok=True)
+    rows = [
+        {"ts": "2026-11-03T09:00:00Z", "seq": 1, "level": "info",
+         "type": "session.config.loaded",
+         "data": {"project_root": "/srv/proj-e2e",
+                  "model": "kimi-k3.1-pro", "permission_mode": "default"}},
+        {"ts": "2026-11-03T09:00:01Z", "seq": 2, "level": "info",
+         "type": "turn.started", "turn_id": "t1",
+         "data": {"model": "kimi-k3.1-pro", "prompt_length": 20, "history_length": 0}},
+        {"ts": "2026-11-03T09:00:02Z", "seq": 3, "level": "info",
+         "type": "input.prompt.submitted", "turn_id": "t1",
+         "data": {"text_preview": "把集成测试跑通"}},
+        {"ts": "2026-11-03T09:00:03Z", "seq": 4, "level": "info",
+         "type": "loop.iteration.started", "turn_id": "t1", "loop_id": "l1",
+         "data": {"request_index": 1}},
+        {"ts": "2026-11-03T09:00:04Z", "seq": 5, "level": "info",
+         "type": "model.request.started", "turn_id": "t1", "loop_id": "l1",
+         "request_id": "r1", "data": {"model": "kimi-k3.1-pro", "request_index": 1}},
+        {"ts": "2026-11-03T09:00:06Z", "seq": 6, "level": "info",
+         "type": "model.response.completed", "turn_id": "t1", "loop_id": "l1",
+         "request_id": "r1",
+         "data": {"model": "kimi-k3.1-pro", "provider": "kimi", "input_tokens": 800,
+                  "output_tokens": 120, "stop_reason": "tool_use"}},
+        {"ts": "2026-11-03T09:00:07Z", "seq": 7, "level": "info",
+         "type": "tool.requested", "turn_id": "t1", "loop_id": "l1",
+         "tool_call_id": "tc1", "data": {"tool_name": "exec_command", "args": "pytest -q"}},
+        {"ts": "2026-11-03T09:00:09Z", "seq": 8, "level": "info",
+         "type": "tool.execution.finished", "turn_id": "t1", "loop_id": "l1",
+         "tool_call_id": "tc1",
+         "data": {"tool_name": "exec_command", "status": "ok", "exit_code": 0,
+                  "text_chars": 40}},
+        {"ts": "2026-11-03T09:00:10Z", "seq": 9, "level": "info",
+         "type": "loop.iteration.finished", "turn_id": "t1", "loop_id": "l1",
+         "data": {"reason": "final", "tool_use_count": 1, "error_tool_result_count": 0}},
+        {"ts": "2026-11-03T09:00:11Z", "seq": 10, "level": "info",
+         "type": "turn.finished", "turn_id": "t1",
+         "data": {"reason": "end_turn", "num_turns": 1, "answer": "测试已跑通"}},
+    ]
+    seg.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+
+    # 规划清单：同一 session 下两张卡，一张排队、一张已完成。
+    # session 目录名必须与 segments 的一致，states.backfill_projects 才连得上。
+    tdir = home / f".qoder-cn/tasks/{_SESSION}"
+    tdir.mkdir(parents=True, exist_ok=True)
+    (tdir / "1.json").write_text(json.dumps({
+        "id": "1", "status": "pending", "subject": "写端到端集成测试",
+        "description": "覆盖 segments+plan 全链路",
+        "businessInfo": {"begin_at": "2026-11-03T09:00:00Z", "model_key": "kimi-k3.1-pro"}}),
+        encoding="utf-8")
+    (tdir / "2.json").write_text(json.dumps({
+        "id": "2", "status": "completed", "subject": "跑 all_gate",
+        "businessInfo": {"begin_at": "2026-11-03T08:50:00Z"}}), encoding="utf-8")
+    return home
+
+
+def _segments_pipeline(tmp_path, monkeypatch):
+    home = _segments_home(tmp_path)
+    old_home = src.HOME
+    monkeypatch.setattr(src, "HOME", home)
+    for spec in src.SOURCES.values():
+        monkeypatch.setitem(spec, "roots",
+                            [home / str(r).split(str(old_home) + "/", 1)[-1]
+                             for r in spec["roots"]])
+    db = tmp_path / "board.db"
+    conn = connect(db)
+    init_db(conn)
+    stats = run_ingest(conn, clis=["qoder-plan", "qoder-segments"])
+    return conn, stats
+
+
+def test_segments_plan_full_chain(tmp_path, monkeypatch):
+    conn, stats = _segments_pipeline(tmp_path, monkeypatch)
+
+    # 事件流经 derive 建会话 + turn 任务；规划清单走 TASK_PARSERS 直接建 plan 任务
+    assert stats["sessions"] == 1
+    assert stats["tasks"] == 1        # 一个 turn 轮
+    assert stats["plan_tasks"] == 2   # pending + completed 两张卡
+
+    sess = fetch_all(conn, "SELECT session_id, project, status FROM sessions")[0]
+    assert sess["session_id"] == _SESSION
+    assert sess["project"] == _PROJECT
+    assert sess["status"] == "success"
+
+    turn = fetch_all(
+        conn, "SELECT * FROM tasks WHERE origin='turn'")[0]
+    assert turn["turn_id"] == "t1"
+    assert turn["status"] == "success"
+    assert turn["project"] == _PROJECT  # 事件流源自带 project
+
+    plan_pending = fetch_all(
+        conn, "SELECT * FROM tasks WHERE origin='plan' AND status='queued'")[0]
+    assert plan_pending["session_id"] == _SESSION
+    assert plan_pending["project"] is None  # 清单不带 project，靠回填
+
+    # 状态收口：从同 session 的会话行回填 plan 卡的 project
+    rec = states.reconcile(conn)
+    assert rec["projects_backfilled"] >= 1
+    got = fetch_all(conn, "SELECT project FROM tasks WHERE task_id=?",
+                    (plan_pending["task_id"],))[0]
+    assert got["project"] == _PROJECT
+
+    # 八态 rollup：queued（pending 卡）与 success（turn + completed 卡）都在
+    by = rec["rollup"]["by_status"]
+    assert by["queued"] == 1
+    assert by["success"] == 2
+    assert rec["rollup"]["by_origin"]["plan"]["queued"] == 1
+    # completed 卡是终态、pending 卡在制品：分母只算终态 → success/2 = 1.0
+    assert rec["rollup"]["terminal"] == 2
+    assert rec["rollup"]["terminal_rate"] == 1.0
+
+    # 报告摘要消费 states.rollup，web 看板据此渲染八态分布（build_summary 只读）
+    summary = build_summary(conn)
+    assert summary["states"]["rollup"]["by_status"]["queued"] == 1
+    conn.close()
+
+
+def test_segments_plan_incremental_skip(tmp_path, monkeypatch):
+    conn, _ = _segments_pipeline(tmp_path, monkeypatch)
+    stats2 = run_ingest(conn, clis=["qoder-plan", "qoder-segments"])
+    assert stats2["files"] == 0
+    assert stats2["skipped"] >= 2
     conn.close()

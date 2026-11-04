@@ -53,6 +53,16 @@ def _has_lease(task_dir: Path, tid: str) -> bool:
         return False
 
 
+def _lease_mtime(task_dir: Path, tid: str) -> float:
+    """返回 lease 文件的 mtime；不存在或读不到时返回 0.0。
+    lease 写入时间是「什么时候领取了这张卡」，比 biz.begin_at（session 启动时间）
+    更适合用来做 running 任务的僵死判定基准。"""
+    try:
+        return (task_dir / ".task-locks" / f"{tid}.lease").stat().st_mtime
+    except OSError:
+        return 0.0
+
+
 def _resolve_status(raw: str, has_lease: bool) -> tuple[str, str]:
     """返回 (八态状态, 判定依据)。依据必须可读，否则看板上的状态无法被质疑。"""
     if raw in _FINAL_RAW:
@@ -86,6 +96,15 @@ def parse_tasks(path: str | Path, cli: str = "qoder-cn") -> list[dict]:
         mtime = p.stat().st_mtime
     except OSError:
         mtime = 0.0
+    # running 任务的 started_at 用文件时间戳而非 session begin_at：
+    # in_progress → 卡片 mtime = 最后一次状态更新时间；
+    # pending+lease → lease mtime = agent 领取时间；
+    # 两者都比 biz.begin_at（session 启动时刻）更适合做僵死判定基准。
+    if status == "running":
+        started_at = (norm_ts(_lease_mtime(task_dir, tid)) if has_lease
+                      else norm_ts(mtime) or begin)
+    else:
+        started_at = begin if status != "queued" else None
 
     session_key = f"{cli}:{session_id}"
     detail = {
@@ -120,7 +139,7 @@ def parse_tasks(path: str | Path, cli: str = "qoder-cn") -> list[dict]:
         "permission_mode": None,
         "detail": json.dumps(detail, ensure_ascii=False, default=str)[:1600],
         "queued_at": begin or None,
-        "started_at": begin if status != "queued" else None,
+        "started_at": started_at,
         "ended_at": norm_ts(mtime) if status == "success" and mtime else None,
         "duration_ms": None,
         "num_turns": 0,

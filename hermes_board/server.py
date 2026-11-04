@@ -139,6 +139,9 @@ async function refresh(){
  const waste=(d.states&&d.states.repeat_waste||[]).slice(0,6);
  if(waste.length) sh+='<p style="color:var(--dim);margin:8px 0 4px">重复调用浪费点</p>'+tbl(['CLI','工具','重复次数','含错误','入参摘要'],
   waste.map(x=>[x.cli,x.tool_name,x.times,x.errors,x.sample||'']));
+ const rec=(d.states&&d.states.recurring_failures||[]).slice(0,6);
+ if(rec.length) sh+='<p style="color:var(--dim);margin:8px 0 4px">同类复发（教训该沉淀的地方）</p>'+tbl(['状态','工作项','失败次数','错误类型'],
+  rec.map(x=>[x.resolved?'已自愈':'仍未解决',x.sample||'',x.fails,x.error_types||'']));
  $('#states').innerHTML=sh;
  $('#trend').innerHTML=trendSvg(d.trend||[]);
  $('#issues').innerHTML=tbl(['类别','优先级','问题','次数','建议'],
