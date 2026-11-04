@@ -279,3 +279,27 @@ def test_local_timeout_falls_back_when_unset(proj, repo, monkeypatch):
     res = executor.execute(proj, task, order, dry_run=False)
     assert seen[-1] == 1800
     executor.cleanup(proj, res.get("branch"), res.get("worktree"))
+
+
+def test_error_paths_carry_cleanup_handles(proj, repo):
+    """活验中抓到的回归：worktree 建好后的 error/nochange/denied 都必须带回
+    branch/worktree/base，否则 loop.cleanup 无从回收 → 每轮泄漏一份（真实
+    克隆上连续 3 轮超时=3 份残留 agentops/* 分支）。用真实非零退出的 agent 跑。
+    """
+    import subprocess
+    proj.agent_cmd = ["/bin/false"]                # 非零退出 → 命中 error 分支
+    data = plan.load(util.p(proj.backlog))
+    task = data["tasks"][0]
+    task["id"] = "T-LEAK"
+    order = plan.write_order(task, util.STATE)
+    res = executor.execute(proj, task, order, dry_run=False)
+    assert res["status"] == "error", res
+    for k in ("branch", "worktree", "base"):
+        assert res.get(k), f"error 返回缺 {k}，cleanup 无法回收→泄漏"
+    assert os.path.isdir(res["worktree"])          # 此刻 worktree 确实存在
+    executor.cleanup(proj, res["branch"], res["worktree"])
+    assert not os.path.isdir(res["worktree"])      # 回收后目录消失
+    listed = subprocess.run(
+        ["git", "-C", str(repo), "branch", "--list", res["branch"]],
+        capture_output=True, text=True).stdout
+    assert res["branch"] not in listed              # 分支也已删除

@@ -101,7 +101,10 @@ def execute(proj, task: dict, order_path: str, dry_run: bool = False) -> dict:
             agent_note = "dry-run 假执行器（script 操作序列）"
         else:
             if not proj.agent_cmd:
-                return {"status": "error", "note": "项目未配置 agent_cmd"}
+                # worktree/分支已在上面创建：error 也必须带回回收句柄，
+                # 否则 loop.cleanup 无从回收 → 每轮泄漏一份 worktree+分支。
+                return {"status": "error", "note": "项目未配置 agent_cmd",
+                        "branch": branch, "worktree": worktree, "base": base}
             prompt = util.read_text(order_path)
             lane = str(task.get("lane") or "local")
             if lane == "complex":
@@ -111,7 +114,8 @@ def execute(proj, task: dict, order_path: str, dry_run: bool = False) -> dict:
                     return {
                         "status": "error",
                         "note": f"{task['id']}: 项目未配置 complex_agent_cmd，"
-                                f"complex 卡拒绝在本地档执行（配置入口见 projects.yaml）"}
+                                f"complex 卡拒绝在本地档执行（配置入口见 projects.yaml）",
+                        "branch": branch, "worktree": worktree, "base": base}
                 template = proj.complex_agent_cmd
             else:
                 template = proj.agent_cmd
@@ -137,13 +141,17 @@ def execute(proj, task: dict, order_path: str, dry_run: bool = False) -> dict:
                 pass
             agent_note = f"lane={lane} agent exit={result['exit']}"
             if result["exit"] != 0:
+                # 瞬时/真实失败（含超时 exit=124）都发生在 worktree 已建之后：
+                # 必须带回 branch/worktree/base，供 loop 重排或 block 后 cleanup 回收。
                 return {"status": "error",
-                        "note": f"{agent_note}: {result['stderr'][-500:]}"}
+                        "note": f"{agent_note}: {result['stderr'][-500:]}",
+                        "branch": branch, "worktree": worktree, "base": base}
 
         tampered = verify_integrity(proj.id, run_id, hashes)
         if tampered:
             return {"status": "denied",
-                    "note": f"治理文件被篡改已还原: {tampered}"}
+                    "note": f"治理文件被篡改已还原: {tampered}",
+                    "branch": branch, "worktree": worktree, "base": base}
 
         # worktree 里还没 commit，用 status 看改动
         import subprocess
@@ -153,7 +161,8 @@ def execute(proj, task: dict, order_path: str, dry_run: bool = False) -> dict:
         changed = [line[3:].strip() for line in proc.stdout.splitlines()
                    if line.strip()]
         if not changed:
-            return {"status": "nochange", "note": agent_note}
+            return {"status": "nochange", "note": agent_note,
+                    "branch": branch, "worktree": worktree, "base": base}
         allowed = task.get("allowed_paths") or []
         out_of_scope = [p for p in changed
                         if not any(fnmatch.fnmatch(p, pat) for pat in allowed)]
