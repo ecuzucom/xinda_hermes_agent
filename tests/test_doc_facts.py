@@ -75,6 +75,18 @@ def _tracked_markdown():
     return sorted(_rel(p) for p in _md_files(WS))
 
 
+def _docs_subtree_md():
+    """docs/ 树内的入库 markdown（adr/ 走自己的索引；docs/README.md 本身是索引）。"""
+    return sorted(p for p in set(_tracked_markdown())
+                  if p.startswith("docs/") and p not in ("docs/README.md",)
+                  and not p.startswith("docs/adr/"))
+
+
+def _unindexed(paths, index_text):
+    """按文件名在索引正文里找登记痕迹；没出现的就是孤儿。"""
+    return [p for p in paths if os.path.basename(p) not in index_text]
+
+
 def _stray_markdown(paths):
     """认出「文档不住在 docs/」——深一层的路径不算，只判根层另开的文档目录。"""
     out = []
@@ -185,6 +197,28 @@ def test_gate_rules_have_exactly_one_source():
     assert "03-gate-rules.md" in impl, "gate/AGENT_GATE_RULES.md must point at the spec"
     assert not re.search(r"^#+\s*R\d+\b", impl, re.M), \
         "gate/AGENT_GATE_RULES.md duplicates rule bodies; keep it a pointer"
+
+
+def test_unindexed_detector_flags_nested_docs_subtree():
+    """探测器要认得「子目录里的文档没登记」——否则根层检查会被子树绕过。"""
+    flagged = _unindexed(
+        ["docs/superpowers/plans/2026-11-04-local-agent-cli.md",
+         "docs/01-architecture.md"],
+        "只有 01-architecture.md 出现在索引里")
+    assert flagged == ["docs/superpowers/plans/2026-11-04-local-agent-cli.md"], flagged
+
+
+def test_every_file_under_docs_is_indexed():
+    """`docs/` 是一棵树，不是一个平面：子目录里的 md 同样「未登记等于没有」。
+
+    `_top_docs()` 用 os.listdir，只看根层——于是 `docs/superpowers/{plans,specs}/`
+    这类新开的子树整体在索引断言之外，和上午那个根层 `doc/` 是同一个失效模式，
+    只是深了一层。adr/ 有自己的索引，交给 test_each_adr_is_listed_in_adr_index。
+    """
+    index = open(os.path.join(DOCS, "README.md"), encoding="utf-8").read()
+    missing = _unindexed(_docs_subtree_md(), index)
+    assert missing == [], (
+        "docs/ 子树里的文档没进 docs/README.md 索引：\n" + "\n".join(missing))
 
 
 def test_readme_baselines_match_recomputed_commands():
