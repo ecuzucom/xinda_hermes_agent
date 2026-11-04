@@ -54,9 +54,16 @@ LEGACY_SUBKEYS = {
 MIN_CONTEXT = 64_000
 
 # 熔断阈值上限：超过这个数等于开了开关却没装刹车（见 tests/test_hermes_config_check.py）。
-# 默认值取 harness 自己的 non_interactive 档（exact_failure 5 / same_tool_failure 8 / no_progress 5）。
+# 允许集取 harness 自己的缺省值（exact_failure 5 / same_tool_failure 8 / no_progress 5），
+# 也就是 `ToolCallGuardrailConfig` 里那组字段默认值，不是另起一套。
 HARD_STOP_CEILINGS = {"exact_failure": 5, "same_tool_failure": 8,
                       "idempotent_no_progress": 5}
+
+# 单 turn 迭代上限的天花板。`agent.max_turns` 缺省/null 会被 resolve_turn_limit
+# 映射成 sys.maxsize，2026-11-04 事故那一 turn 正是 `api_calls=1825/9223372036854775807`
+# 连跑 28741.9s。400 的取法：实测合法 turn 的 tool_turns=53，留出约 7 倍余量，
+# 同时把烧钱面压到事故量的 22% 以下。
+MAX_TURN_LIMIT = 400
 
 # profile 校验的允许集：从 MCP 节点 AST 解析 TOOLS 键（不 import rclpy）。
 MCP_NODE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -235,6 +242,15 @@ def check_config(cfg):
                 need(isinstance(value, int) and 0 < value <= ceiling,
                      f"tool_loop_guardrails.hard_stop_after.{key} 必须是 1~{ceiling} 的整数"
                      f"（当前 {value!r}；超出等于没装刹车）")
+
+    # 单 turn 迭代上限：熔断阈值管「重复同样的失败」，上限管「一直不重复但一直不停」，
+    # 两者不可互相替代——只修 tool_loop_guardrails 不足以给这一 turn 收口。
+    agent = cfg.get("agent")
+    turns = agent.get("max_turns") if isinstance(agent, dict) else None
+    need(isinstance(turns, int) and not isinstance(turns, bool)
+         and 0 < turns <= MAX_TURN_LIMIT,
+         f"agent.max_turns 必须是 1~{MAX_TURN_LIMIT} 的整数（当前 {turns!r}；"
+         "null/unlimited 会被 resolve_turn_limit 映射成 sys.maxsize = 单 turn 无上限）")
 
     return errors
 

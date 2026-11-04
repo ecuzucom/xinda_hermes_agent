@@ -62,3 +62,33 @@ def test_ridiculously_high_threshold_is_flagged():
         hard_stop_enabled=True,
         hard_stop_after={"exact_failure": 1000}))
     assert errors, "exact_failure 阈值过大必须报错"
+
+
+def _turn_limit_errors(cfg):
+    return [e for e in hc.check_config(cfg) if "agent.max_turns" in e]
+
+
+def test_null_max_turns_is_flagged_as_unlimited():
+    """`agent.max_turns: null` 被 resolve_turn_limit 映射成 sys.maxsize——事故那一 turn
+    就是在 `api_calls=1825/9223372036854775807` 下烧的，没有上限就没有熔断兜底。"""
+    assert _turn_limit_errors({"agent": {"max_turns": None}}), \
+        "max_turns 为 null 等于不设上限，必须报错"
+    assert _turn_limit_errors({"agent": {}}), "缺 agent.max_turns 必须报错"
+
+
+def test_unlimited_spelling_is_flagged():
+    """写成 `unlimited` / `none` 这类字符串也是同一个哨兵值。"""
+    for raw in ("unlimited", "none", ""):
+        assert _turn_limit_errors({"agent": {"max_turns": raw}}), \
+            f"max_turns={raw!r} 必须报错"
+
+
+def test_finite_turn_limit_passes():
+    """显式给一个合理上限（远大于实测合法 tool_turns，远小于 1825）不该有意见。"""
+    assert _turn_limit_errors({"agent": {"max_turns": 400}}) == []
+
+
+def test_absurd_turn_limit_is_flagged():
+    """上限写大到永远碰不到，等于没写。"""
+    assert _turn_limit_errors({"agent": {"max_turns": 10 ** 7}}), \
+        "max_turns 过大必须报错"
