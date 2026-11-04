@@ -1,8 +1,9 @@
 """运行记录：每次自动迭代一条 JSONL，周报与复盘都从这里复算。
 
 口径（与 agentops/runs.py 一致）：
-    * outcome: ok / failed / denied / rolled_back；
-    * "一次通过" = 同一 task 的第一条记录就是 ok；
+    * outcome: ok / failed / denied / rolled_back / retry；
+    * "一次通过" = 同一 task 的第一条**非 retry** 记录就是 ok；
+    * retry = 瞬时故障重排，不计入任何分母（不惩罚一次通过率）；
     * 安全违规不在这里判定，只记录门禁产物路径。
 """
 from __future__ import annotations
@@ -14,7 +15,7 @@ import time
 
 from agentops_hub import util
 
-OUTCOMES = ("ok", "failed", "denied", "rolled_back")
+OUTCOMES = ("ok", "failed", "denied", "rolled_back", "retry")
 
 
 def runs_path(pid: str) -> str:
@@ -51,7 +52,7 @@ def read_runs(pid: str) -> list:
 
 def metrics(rows: list) -> dict:
     """五指标：一次通过率 / 门禁通过率 / 回退数 / 拒绝数 / 总轮次。"""
-    real = [r for r in rows if not r.get("dry_run")]
+    real = [r for r in rows if not r.get("dry_run") and r.get("outcome") != "retry"]
     first: dict = {}
     for r in real:
         first.setdefault(r["task"], r["outcome"])

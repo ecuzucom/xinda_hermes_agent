@@ -62,6 +62,21 @@ def _block(backlog: str, tid: str, note: str):
         pass  # 已在 blocked/done 等状态时不重复推进
 
 
+# 瞬时故障信号（可重试）：与观测层 hermes_board/errors.py 的归因口径对齐，
+# 但控制层不反向依赖观测层，故此处只保留“重排有机会成功”的子集；
+# exit=124 是 GNU timeout 的超时码。真实失败（越权/用测红/exit=1）不在此列→照旧 blocked。
+TRANSIENT_MARKERS = (
+    "exit=124", "timed out", "timeout", "429", "rate limit",
+    "connection refused", "connection reset", "temporarily unavailable",
+    "502", "503", "504", "unauthorized", "token expired",
+)
+
+
+def _is_transient(res: dict) -> bool:
+    note = (res.get("note") or "").lower()
+    return any(m in note for m in TRANSIENT_MARKERS)
+
+
 def run_project(proj, dry_run: bool = False, max_cards: int = 1,
                 use_llm: bool = True) -> dict:
     config.assert_repo(proj)
@@ -108,6 +123,17 @@ def run_project(proj, dry_run: bool = False, max_cards: int = 1,
 
         if res["status"] in ("error", "nochange", "denied"):
             outcome = "denied" if res["status"] == "denied" else "failed"
+            # 瞬时故障（超时/限流/鉴权/网络）不永久钉死：未达上限则重排回 planned，
+            # 本轮 seen 已记住该卡不会原地重试，下个 tick 再试；达上限才 block。
+            if res["status"] == "error" and not dry_run and _is_transient(res):
+                if plan.requeue_transient(backlog, tid, res.get("note", "")) == "retry":
+                    runs.record_run(proj.id, tid, "retry", base=base,
+                                    branch=branch or "", note=res.get("note", ""),
+                                    dry_run=dry_run)
+                    executor.cleanup(proj, branch, worktree)
+                    card_result["status"] = "retry"
+                    summary["cards"].append(card_result)
+                    continue
             if not dry_run:
                 _block(backlog, tid, res.get("note") or res["status"])
             runs.record_run(proj.id, tid, outcome, base=base, branch=branch or "",

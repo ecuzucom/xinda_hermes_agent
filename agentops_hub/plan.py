@@ -21,10 +21,14 @@ from agentops_hub import util
 STATUSES = ("backlog", "planned", "in_progress", "review", "done", "blocked")
 RISK_ORDER = {"auto": 0, "confirm": 1, "human": 2}
 REQUIRED_FIELDS = ("objective", "inputs", "constraints", "acceptance", "evidence")
+# 瞬时故障（超时/限流/鉴权/网络）重排上限：达此值后由 loop 置 blocked，
+# 既不会一次抖动就永久卡死，也不会无限重试烧推理额度。
+MAX_RETRY = 2
 TRANSITIONS = {
     "backlog": {"planned", "blocked"},
     "planned": {"in_progress", "blocked"},
-    "in_progress": {"review", "blocked"},
+    # in_progress→planned：瞬时故障可重排回队（受 MAX_RETRY 约束），不再只能→blocked
+    "in_progress": {"review", "blocked", "planned"},
     "review": {"done", "in_progress", "blocked"},
     "blocked": {"backlog"},
     "done": set(),
@@ -174,6 +178,86 @@ def set_status(path: str, task_id: str, new_status: str, note: str = ""):
         fh.writelines(lines)
     os.replace(tmp, path)
     return current, new_status
+
+
+def _task_span(lines, task_id):
+    """返回任务块在 lines 中的 [start, end) 行区间（以 `  - id:` 为界）。"""
+    start = None
+    for idx, line in enumerate(lines):
+        if re.match(rf"^  - id: {re.escape(task_id)}\s*$", line):
+            start = idx
+            break
+    if start is None:
+        raise ValueError(f"找不到任务 {task_id}")
+    end = len(lines)
+    for idx in range(start + 1, len(lines)):
+        if re.match(r"^  - id: ", lines[idx]):
+            end = idx
+            break
+    return start, end
+
+
+def _atomic_write(path, lines):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.writelines(lines)
+    os.replace(tmp, path)
+
+
+def retry_count(path: str, task_id: str) -> int:
+    """读当前重排次数（无该行则为 0）。"""
+    lines = util.read_text(path).splitlines(keepends=True)
+    start, end = _task_span(lines, task_id)
+    for idx in range(start, end):
+        m = re.match(r"^    retry_count: (\d+)\s*$", lines[idx])
+        if m:
+            return int(m.group(1))
+    return 0
+
+
+def _bump_retry_count(path: str, task_id: str, new_count: int) -> None:
+    """写 retry_count：有则改，无则插到本任务 status 行之后（保留注释）。"""
+    lines = util.read_text(path).splitlines(keepends=True)
+    start, end = _task_span(lines, task_id)
+    for idx in range(start, end):
+        if re.match(r"^    retry_count: \d+\s*$", lines[idx]):
+            lines[idx] = f"    retry_count: {new_count}\n"
+            _atomic_write(path, lines)
+            return
+    for idx in range(start, end):
+        if re.match(r"^    status: \w+\s*$", lines[idx]):
+            lines.insert(idx + 1, f"    retry_count: {new_count}\n")
+            _atomic_write(path, lines)
+            return
+    raise ValueError(f"{task_id} 没有 status 行，无法写 retry_count")
+
+
+def _task_status(lines, task_id):
+    start, end = _task_span(lines, task_id)
+    for idx in range(start, end):
+        m = re.match(r"^    status: (\w+)\s*$", lines[idx])
+        if m:
+            return m.group(1)
+    raise ValueError(f"{task_id} 没有 status 行")
+
+
+def requeue_transient(path: str, task_id: str, note: str = "",
+                      max_retry: int = MAX_RETRY) -> str:
+    """瞬时故障重排：未超上限则回到 planned 并 +1 retry_count。
+
+    卡可能已是 planned（上轮重排后本轮再次瞬时失败），此时只计数不改状态，
+    避免 planned→planned 的非法自转移。
+
+    返回 "retry"（已重排回队，下轮重试）或 "exhausted"（达上限，调用方应置 blocked）。
+    """
+    cur = retry_count(path, task_id)
+    if cur >= max_retry:
+        return "exhausted"
+    _bump_retry_count(path, task_id, cur + 1)
+    if _task_status(util.read_text(path).splitlines(keepends=True), task_id) != "planned":
+        set_status(path, task_id, "planned",
+                   note=f"transient retry {cur + 1}/{max_retry}: {note[:200]}")
+    return "retry"
 
 
 def main(argv=None):

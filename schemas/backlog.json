@@ -30,6 +30,12 @@
             "description": "派发档位：缺省 local 走项目 agent_cmd（本地 9B，只允许小改/只读）；complex 走 complex_agent_cmd 外派 Qoder-CN CLI（R1 的 >50 文件批量操作必须显式标这个）"
           },
           "origin": {"type": "string"},
+          "retry_count": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0,
+            "description": "瞬时故障（超时/限流/鉴权/网络）已重排次数；达 loop.MAX_RETRY 上限后转 blocked，避免永久卡死或无限重试"
+          },
           "inputs": {"type": "array", "minItems": 1, "items": {"type": "string"}},
           "constraints": {"type": "array", "minItems": 1, "items": {"type": "string"}},
           "acceptance": {"type": "array", "minItems": 1, "items": {"type": "string"}},

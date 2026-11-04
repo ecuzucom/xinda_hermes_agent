@@ -148,3 +148,87 @@ def test_complex_lane_refuses_silent_downgrade(proj, repo, monkeypatch):
     assert res["status"] == "error" and "complex_agent_cmd" in res["note"]
     assert called == [], "拒跑路径里不能 spawn 任何 agent"
     executor.cleanup(proj, res.get("branch"), res.get("worktree"))
+
+
+# ---------------------------------------------------------------------------
+# 治本：瞬时故障重排（不再一次抖动就永久 blocked）
+# ---------------------------------------------------------------------------
+def _fake_agent_result(note):
+    return {"status": "error", "note": note,
+            "branch": None, "worktree": None, "base": "cafebabe"}
+
+
+def test_is_transient_marker_coverage():
+    assert loop._is_transient(_fake_agent_result("lane=local agent exit=124 timed out"))
+    assert loop._is_transient(_fake_agent_result("HTTP 429 rate limit"))
+    assert loop._is_transient(_fake_agent_result("connection refused 11434"))
+    assert not loop._is_transient(_fake_agent_result("lane=local agent exit=1 compile error"))
+    assert not loop._is_transient(_fake_agent_result("超出卡允许路径"))
+
+
+def test_plan_requeue_transient_unit(hub_env):
+    backlog = hub_env / "projects" / "demo" / "backlog.yaml"
+    card = {
+        "id": "T-RT", "objective": "重排单元测试卡目标", "status": "in_progress",
+        "risk_level": "auto", "owner": "t", "approval": "auto", "priority": 5,
+        "depends_on": [], "inputs": ["x"], "constraints": ["y"],
+        "acceptance": ["z"], "evidence": ["z"], "allowed_paths": ["doc/**"],
+    }
+    util.dump_yaml(str(backlog), {"version": "1.0", "project": "demo",
+                                  "tasks": [card]})
+    p = str(backlog)
+    assert plan.retry_count(p, "T-RT") == 0
+    assert plan.requeue_transient(p, "T-RT", "timeout") == "retry"
+    assert plan.retry_count(p, "T-RT") == 1
+    assert plan.load(p)["tasks"][0]["status"] == "planned"
+    # 模拟下一 tick：loop 会把 planned 重新拉回 in_progress 再执行
+    plan.set_status(p, "T-RT", "in_progress")
+    assert plan.requeue_transient(p, "T-RT", "timeout") == "retry"   # ->2
+    assert plan.retry_count(p, "T-RT") == plan.MAX_RETRY
+    plan.set_status(p, "T-RT", "in_progress")
+    assert plan.requeue_transient(p, "T-RT", "timeout") == "exhausted"
+    assert plan.retry_count(p, "T-RT") == plan.MAX_RETRY  # 不再增长
+
+
+def test_transient_error_requeues_then_blocks(proj, repo, monkeypatch):
+    """同一张卡连续三次超时：前两次回 planned 重试，第三次才 blocked。"""
+    monkeypatch.setattr(executor, "execute",
+                        lambda *a, **k: _fake_agent_result("lane=local agent exit=124 timed out"))
+    monkeypatch.setattr(executor, "cleanup", lambda *a, **k: None)
+    p = util.p(proj.backlog)
+
+    loop.run_project(proj, dry_run=False, max_cards=1, use_llm=False)
+    t = plan.load(p)["tasks"][0]
+    assert t["status"] == "planned" and t.get("retry_count") == 1, t
+    assert [r["outcome"] for r in runs.read_runs("demo")] == ["retry"]
+
+    loop.run_project(proj, dry_run=False, max_cards=1, use_llm=False)
+    t = plan.load(p)["tasks"][0]
+    assert t["status"] == "planned" and t.get("retry_count") == 2, t
+
+    loop.run_project(proj, dry_run=False, max_cards=1, use_llm=False)
+    t = plan.load(p)["tasks"][0]
+    assert t["status"] == "blocked" and t.get("retry_count") == 2, t
+    outs = [r["outcome"] for r in runs.read_runs("demo")]
+    assert outs == ["retry", "retry", "failed"], outs
+
+
+def test_real_failure_blocks_immediately(proj, repo, monkeypatch):
+    """非瞬时错误（真实越权/编译失败）不重试，第一轮直接 blocked。"""
+    monkeypatch.setattr(executor, "execute",
+                        lambda *a, **k: _fake_agent_result("lane=local agent exit=1 compile error"))
+    monkeypatch.setattr(executor, "cleanup", lambda *a, **k: None)
+    loop.run_project(proj, dry_run=False, max_cards=1, use_llm=False)
+    t = plan.load(util.p(proj.backlog))["tasks"][0]
+    assert t["status"] == "blocked" and t.get("retry_count") is None, t
+    assert [r["outcome"] for r in runs.read_runs("demo")] == ["failed"]
+
+
+def test_retry_outcome_neutralizes_first_pass_metric():
+    """retry 记录不计入一次通过率分母：重试后成功仍算 first-pass ok。"""
+    rows = [
+        {"task": "T-A", "outcome": "retry", "dry_run": False},
+        {"task": "T-A", "outcome": "ok", "dry_run": False},
+    ]
+    m = runs.metrics(rows)
+    assert m["runs"] == 1 and m["first_pass_rate"] == 1.0, m
