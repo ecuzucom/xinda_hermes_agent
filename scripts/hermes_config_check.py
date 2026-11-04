@@ -6,6 +6,7 @@
 """
 import argparse
 import ast
+import glob
 import json
 import os
 import sys
@@ -255,6 +256,39 @@ def check_config(cfg):
     return errors
 
 
+def brake_gaps(cfg):
+    """只看两道刹车（熔断 + 单 turn 上限），别的断言不参与。
+
+    profile 是独立 hermes home：gateway 的 routed profile 各自读自己的 config.yaml，
+    不继承根配置（`agent.max_turns` 走 `_current_max_iterations` 的 override 分支，
+    guardrails 走 `_load_agent_config()`）。所以根配置装了刹车不等于全线装了。
+    """
+    return [e for e in check_config(cfg)
+            if "tool_loop_guardrails" in e or "agent.max_turns" in e]
+
+
+def iter_homes(home):
+    """根配置 + 各 profile home 的 config.yaml（含 archived，served 列表里仍有它们）。"""
+    for rel in sorted(glob.glob(os.path.join(home, "config.yaml"))
+                      + glob.glob(os.path.join(home, "profiles", "*", "config.yaml"))
+                      + glob.glob(os.path.join(home, "profiles-archived", "*", "config.yaml"))):
+        yield rel
+
+
+def audit_homes(home):
+    """返回 [(路径, 刹车缺口)]；读不到的文件记为一条缺口而不是异常。"""
+    report = []
+    for path in iter_homes(home):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                cfg = yaml.safe_load(fh) or {}
+        except (OSError, yaml.YAMLError) as exc:
+            report.append((path, [f"读不到配置: {exc}"]))
+            continue
+        report.append((path, brake_gaps(cfg) if isinstance(cfg, dict) else ["配置不是 map"]))
+    return report
+
+
 def probe(cfg):
     model = cfg.get("model") or {}
     base_url = str(model.get("base_url") or "").rstrip("/")
@@ -290,7 +324,23 @@ def main():
     ap.add_argument("--profile-dir", default=os.path.join(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
         "host", "hermes_profiles"))
+    ap.add_argument("--all-homes", nargs="?", default=None, const=os.path.join(
+        os.environ.get("HERMES_HOME", os.path.expanduser("~/.hermes"))),
+        metavar="HOME",
+        help="只审计两道刹车，覆盖 HOME 下根配置与所有 profile home（只读，不改写）")
     args = ap.parse_args()
+
+    if args.all_homes:
+        report = audit_homes(args.all_homes)
+        bad = [(p, gaps) for p, gaps in report if gaps]
+        for path, gaps in bad:
+            for gap in gaps:
+                print(f"FAIL {os.path.relpath(path, args.all_homes)}: {gap}")
+        if bad:
+            print(f"HERMES_BRAKES_FAILED files={len(bad)}/{len(report)}")
+            return 1
+        print(f"HERMES_BRAKES_OK files={len(report)}")
+        return 0
 
     if args.profiles:
         errors = check_profiles(args.profile_dir)

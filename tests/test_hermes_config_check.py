@@ -92,3 +92,24 @@ def test_absurd_turn_limit_is_flagged():
     """上限写大到永远碰不到，等于没写。"""
     assert _turn_limit_errors({"agent": {"max_turns": 10 ** 7}}), \
         "max_turns 过大必须报错"
+
+
+def test_brake_gaps_isolates_the_two_brakes():
+    """profile 是独立 hermes home，不继承根配置——审计要能只挑这两道刹车报错，
+    不被 mcp_servers / context_length 之类各 profile 本就不同的项淹没。"""
+    gaps = hc.brake_gaps({"agent": {"max_turns": None}})
+    assert gaps, "两道刹车全缺时必须有名目"
+    assert all(("tool_loop_guardrails" in e or "agent.max_turns" in e)
+               for e in gaps), gaps
+
+    full = hc.brake_gaps({
+        "agent": {"max_turns": 400},
+        "tool_loop_guardrails": {
+            "warnings_enabled": True, "hard_stop_enabled": True,
+            "non_interactive_hard_stop_enabled": True,
+            "hard_stop_after": {"exact_failure": 5, "same_tool_failure": 8,
+                                 "idempotent_no_progress": 5}}})
+    assert full == [], full
+
+    # 别的断言（feishu/mcp 等）不得污染刹车结果。
+    assert hc.brake_gaps({}) == hc.brake_gaps({"platforms": {"feishu": {"enabled": True}}})
