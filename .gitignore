@@ -68,6 +68,16 @@ secrets/
 diff.patch
 gate-results.md
 
+# —— 本机 agent 工具接线（openspec init 等装机产物，换台机器重新生成即可）——
+#   .agents/ .claude/ .hermes/ .opencode/ .qoder/ 存的是同一份 opsx 命令/skill 的
+#   各 CLI 副本；openspec/ 目前是未定制的空脚手架（config.yaml 全为示例注释）。
+/.agents/
+/.claude/
+/.hermes/
+/.opencode/
+/.qoder/
+/openspec/
+
 # —— 编辑器 / 系统 ——
 .idea/
 .vscode/
