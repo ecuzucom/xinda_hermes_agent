@@ -185,6 +185,7 @@ tasks:
       - "报错归因已先行落地（agentops_hub/plan.py::_dialect_hint），本卡只裁契约，不再动提示口径"
     evidence:
       - "NOT_RUN（等人类裁定；开工后填 ADR 文件路径与上述命令的原样输出）"
+      - "2026-11-05 本机复跑仍是 0/3：`python3 -m agentops_hub.loop --check` → `CHECK_FAILED projects=3`，inspect-robot-ws / xinda-zy / yiye-main 三行全为同一句 `Additional properties are not allowed ('scope' was unexpected)`——自 2026-11-04 登记以来无任何进展，且它门控着整条中枢自驱动链"
     risk_level: human
     owner: architect
     status: backlog
@@ -194,7 +195,7 @@ tasks:
       - agentops/schemas/
       - docs/adr/
     depends_on: []
-    priority: 75
+    priority: 97
 
   - id: FC-08
     objective: "把「某战线的 cron tick 连续失败」变成军团可见的健康面——inspect-ws 自 2026-11-04 起每日 401，两次失败连跑，但 all_gate 五联与 legion_preflight 全绿，没人从门禁读数里看得出这条战线已经两天没推进"
@@ -278,33 +279,35 @@ tasks:
     priority: 88
 
   - id: FC-13
-    objective: xinda_zy 版本控制真空收口——该战线 6362 个 .java / 67 个 pom.xml 中 git 仅跟踪 1 个文件（git 根错位在 /tools），总案 §6 止损线要求的「回滚到卡前快照」在此物理不存在，DDD 重构无从安全起手
+    objective: xinda 战线真源与热区源码收编——后端仓本身健康（xinda-consume 188 commits、6171/6362 .java 已跟踪），真实缺口是战线 source_of_truth 的 DDD_BLUEPRINT 与 AGENTS.md 不在任何真仓里，外加迁移热区 191 个 .java 未跟踪（HC-05 的补齐批次）
     inputs:
-      - "复算：git -C <ws>/xinda_zy rev-parse --show-toplevel → /tools（不是项目目录）"
-      - "复算：git -C /tools ls-files workspace/xinda_zy | wc -l → 1"
-      - "复算：find <ws>/xinda_zy -name '*.java' | wc -l → 6362"
-      - registry.legion.yaml（xinda-zy 行 known_gaps 现只记「domain/aggregate 整目录未跟踪」，低估了实际覆盖面）
+      - "复算：git -C <ws>/xinda_zy/xinda-consume rev-list --count HEAD → 188；ls-files '*.java' | wc -l → 6171（磁盘 6362）"
+      - "复算：git -C <ws>/xinda_zy/xinda-consume ls-files -o --exclude-standard | grep '\\.java$' | wc -l → 191"
+      - "复算：git -C /tools ls-files --error-unmatch workspace/xinda_zy/AGENTS.md → 报错即未跟踪"
+      - registry.legion.yaml（xinda 行 source_of_truth 与 known_gaps）
+      - <ws>/xinda_zy/项目文档/DDD_BLUEPRINT_限界上下文地图_20261102.md
     constraints:
-      - 禁止重写 /tools 仓历史、禁止 filter-branch、禁止 force push——那是他人 930 项在途改动的唯一记录
-      - 建仓拓扑（项目内 git init vs 迁到独立仓 vs worktree 快照）属不可逆决策，只出 ADR 裁定建议，由人批准
-      - 在底座落地前，任何 xinda 战线 engineer 卡一律不得进入 destructive 文件操作（删除/批量移动/回滚）
-      - 不得为了让 git status 变干净而 git clean——未跟踪 ≠ 垃圾，那 6362 个文件就是项目本体
+      - 蓝图与 AGENTS.md 归属哪个仓（收进 xinda-consume 还是独立文档仓）是拓扑决策，只出建议，由人裁定后执行
+      - 那 191 个未跟踪 .java 是他人 DDD 迁移 WIP，不得由本卡批量提交、不得 git clean、不得改其内容
+      - xinda-consume 内另有一次他 agent 正在暂存的重命名（agentops/backlog.yaml → agentops/loop/backlog.yaml），本卡不碰它的索引
+      - 不得重写 /tools 父仓历史（930 项整机噪声与他人在途记录都在里面）
     acceptance:
-      - "docs/adr/ 新增一条已批准 ADR，写明 xinda 战线版本控制底座方案与回滚配方"
-      - "python3 scripts/legion_check.py → xinda-zy 行 known_gaps 不再声称「不可独立编译」而无回滚手段"
-      - "复算命令 git -C /tools ls-files workspace/xinda_zy | wc -l > 1（底座落地后）"
+      - "战线 source_of_truth 在真仓内可读：git -C <ws>/xinda_zy/xinda-consume ls-files | grep -c DDD_BLUEPRINT → ≥ 1（或人裁定的替代仓给出同形断言）"
+      - "python3 scripts/legion_check.py → xinda-zy 行 known_gaps 与上面三条复算一致，drift=0"
+      - 191 个热区文件有明确处置记录（收编 / 保留待他人提交 / 拆分），三选一都算达标，唯独「无记录」不达标
     evidence:
-      - docs/12_勘察增量_Phase3_20261105.md §2（2026-11-05 实测三行复算输出）
-    risk_level: human
+      - docs/12_四战线勘察增量_Phase3_20261105.md §2（含本卡初稿误判的更正块）
+      - docs/03_自我学习日志.md（FC-19 的成因）
+    risk_level: confirm
     owner: coordinator
     status: backlog
-    approval: pending（建仓拓扑需人类裁定，本卡只出方案）
+    approval: none
     allowed_paths:
       - docs/
       - registry.legion.yaml
       - agentops/loop/legion-backlog.yaml
     depends_on: []
-    priority: 100
+    priority: 94
 
   - id: FC-14
     objective: yiye-main diff 信号恢复纳入接入前置检查——11280 个脏条目里 10699 个是 core.fileMode 造成的 644→755 模式噪声，使 diff 型门禁与单写者并发规则整体失效
@@ -322,7 +325,7 @@ tasks:
       - "git -C <ws>/yiye-main status --porcelain | wc -l → < 300"
       - "python3 -m pytest tests/test_legion.py -q 含 adoption 前置清单覆盖 fileMode 的断言（先 RED 后 GREEN）"
     evidence:
-      - docs/12_勘察增量_Phase3_20261105.md §3
+      - docs/12_四战线勘察增量_Phase3_20261105.md §3
     risk_level: auto
     owner: engineer
     status: planned
@@ -350,7 +353,7 @@ tasks:
       - "bash ci/static.sh 仍 532+ passed / 1 skipped，不因文档提交变红"
       - 新 worktree 内该方案文件可读（任取一个 agent/* 分支 worktree 验证）
     evidence:
-      - docs/12_勘察增量_Phase3_20261105.md §4
+      - docs/12_四战线勘察增量_Phase3_20261105.md §4
     risk_level: auto
     owner: documenter
     status: backlog
@@ -375,7 +378,7 @@ tasks:
       - "python3 -m pytest tests/ -q 在该 workflow 中被调用可复算"
       - docs/11 的「无 CI」缺口行更新为已闭环并给复算路径
     evidence:
-      - docs/12_勘察增量_Phase3_20261105.md §5
+      - docs/12_四战线勘察增量_Phase3_20261105.md §5
     risk_level: auto
     owner: engineer
     status: backlog
@@ -405,7 +408,7 @@ tasks:
       - "bash scripts/all_gate.sh → ALL_GATE_OK（脱敏用例入库后仍全绿）"
       - agentops/evals/ 新增 ≥1 个 deny 案例断言「原始会话文件路径不得成为 allowed_paths」
     evidence:
-      - docs/12_勘察增量_Phase3_20261105.md §1（体量四行）与 §6
+      - docs/12_四战线勘察增量_Phase3_20261105.md §1（体量四行）与 §6
     risk_level: confirm
     owner: architect
     status: planned
@@ -427,6 +430,12 @@ tasks:
       - scripts/legion_check.py 与 scripts/legion_preflight.py 的 divisions 断言
       - tests/test_legion.py
       - docs/04-legion-roles.md
+      - "2026-11-05 实测接线缺口：cron tick 链（agent_loop_tick.py --project-root <ws>/inspect_robot_ws）默认读 <project-root>/agentops/loop/backlog.yaml，不读本框架卡库 ⇒ FC 卡只能靠人显式 plan --next 或 coordinator 认领，入库 ≠ 被调度；复算 `grep -n 'backlog' scripts/agent_loop_tick.py`"
+      - "同批实测：status=backlog 的卡不可被 select_next 取（须先 promote 到 planned），risk=human/confirm 的卡因此不会被自动执行——这是特性不是缺陷，但意味着这类卡必须走 docs/05 人类队列"
+      - "同批实测且是本轮最重的一条：本机接线 projects.yaml 里 inspect-robot-ws / xinda-zy / yiye-main **三条战线全部 enabled: false**，而 `agentops_hub/loop.py:265` 的取卡条件是 `if proj is None or not proj.enabled: continue` ⇒ 中枢链在执行面对三条战线全部跳过，今日实际只有 kanban 一条链在派单（--check 仍审计，所以契约 FAIL 与 enabled=false 是两件事，别混）。开启战线是编制与并发决策（叠加 FC-11 超售），本卡只出裁定口径与建议，不擅自置 true"
+      - "同批实测的调度倒挂（已就地更正）：门控整条中枢链的 FC-07 自 2026-11-04 起 priority=75 排队尾，而新开的治理卡在 90+；本轮把 FC-07 提到 97 并附 11-05 复跑证据，复算 `python3 -m agentops_hub.loop --check` → CHECK_FAILED projects=3（三行同一句 scope 方言错）"
+      - "复算：grep -n 'enabled:' <ws>/hermes-agent/projects.yaml → 三行均 false；grep -n 'not proj.enabled' agentops_hub/loop.py"
+      - "同批实测：本机接线 projects.yaml 里 xinda-zy 行 enabled: false（inspect/yiye 亦同形待核），⇒ 中枢链对该战线完全不驱动；本卡要一并把 enabled 的语义与裁定口径写清（开一条战线是编制决策，见 FC-11 超售）"
     constraints:
       - 改 divisions 计数必须同时改 registry、check、preflight、用例四处，漏一处即静默失真（HC-02 形状）
       - 本战线 risk_policy 要写明：框架自改自审时 reviewer 不得与 engineer 同 profile
@@ -436,7 +445,7 @@ tasks:
       - "python3 scripts/legion_preflight.py → PREFLIGHT_OK divisions=4"
       - "python3 -m pytest tests/ -q 全绿且含 divisions 计数四方一致的新用例"
     evidence:
-      - docs/12_勘察增量_Phase3_20261105.md §5
+      - docs/12_四战线勘察增量_Phase3_20261105.md §5
     risk_level: confirm
     owner: coordinator
     status: backlog
@@ -449,3 +458,64 @@ tasks:
       - agentops/loop/legion-backlog.yaml
     depends_on: []
     priority: 88
+
+  - id: FC-19
+    objective: division 仓层守卫——registry.legion.yaml 每个战线的 repo 路径必须自身是 git 顶层，防止在错误的目录层取证（2026-11-05 实弹：在 <ws>/xinda_zy 层跑 git 打到 /tools 父仓，得到「6362 个 .java 只跟踪 1 个」的假 P0 并开出 FC-13）
+    inputs:
+      - registry.legion.yaml 的 divisions[].repo（xinda 行其实早已写明「后端 xinda-consume 仓 / 前端 xinda-psts-app 独立仓」）
+      - scripts/legion_check.py
+      - tests/test_legion.py
+      - docs/12_四战线勘察增量_Phase3_20261105.md §2 更正块（本次误判的完整复算证据）
+    constraints:
+      - 断言只读 git 元数据（rev-parse --show-toplevel），不检查工作树内容，避免把他人 WIP 算成漂移
+      - repo 字段含括号注解时（现网 xinda 行就有），展开逻辑要先剥掉括注再取路径，否则守卫自己先假红
+      - 不得为变绿而放宽断言；FC-13 的初稿错判要作为 deny 案例进 agentops/evals/
+      - 保持 stdlib-only，不引入 gitpython 之类依赖
+    acceptance:
+      - "python3 -m pytest tests/test_legion.py -q 含「repo 路径非 git 顶层即判红」的用例（先 RED 后 GREEN）"
+      - "python3 scripts/legion_check.py → LEGION_OK 且新增 repo-is-toplevel 检查行"
+      - "agentops/evals/ 新增 1 个 deny 案例：在父仓层 ls-files 得出的跟踪数不得作为战线底座结论"
+    evidence:
+      - docs/03_自我学习日志.md 候选轨（本条成因与姿势纠正）
+      - docs/12_四战线勘察增量_Phase3_20261105.md §2
+    risk_level: auto
+    owner: engineer
+    status: planned
+    approval: none
+    allowed_paths:
+      - scripts/
+      - tests/
+      - agentops/evals/
+      - registry.legion.yaml
+      - docs/
+      - agentops/loop/legion-backlog.yaml
+    depends_on: []
+    priority: 93
+
+  - id: FC-20
+    objective: 修 yiye-main 战线 lessons 路径类型错——中枢把 `agentops/lessons`（目录）当文件读，报 `[Errno 21] Is a directory`，导致该项目体检整体中断且真实缺口被这句 IO 错掩盖
+    inputs:
+      - "复算：python3 -m agentops_hub.loop --check → FAIL yiye-main lessons: [Errno 21] Is a directory: '<ws>/yiye-main/agentops/lessons'"
+      - "projects.yaml（yiye-main 行的 lessons 字段指向）"
+      - agentops_hub/config.py 与 loop.py 的 lessons 读取路径
+      - <ws>/yiye-main/agentops/lessons/（实为目录，内含 candidates/promoted 两份）
+    constraints:
+      - 不许吞掉异常或把 FAIL 降级成 warn——那正是把「缺口不可见」写进代码的旧错（FC-08 同族）
+      - 只裁中枢读法（指到目录下的正式文件，还是让 loader 认目录），不改项目侧目录布局
+      - 保持 stdlib-only 与 v1/v2 方言边界，不趁机改 schemas/
+    acceptance:
+      - "python3 -m agentops_hub.loop --check 对 yiye-main lessons 不再出现 Errno 21"
+      - "python3 -m pytest tests/ -q 含目录型 lessons 路径的用例（先 RED 后 GREEN）"
+    evidence:
+      - docs/12_四战线勘察增量_Phase3_20261105.md §5.5
+    risk_level: auto
+    owner: engineer
+    status: planned
+    approval: none
+    allowed_paths:
+      - agentops_hub/
+      - tests/
+      - docs/
+      - agentops/loop/legion-backlog.yaml
+    depends_on: []
+    priority: 89
