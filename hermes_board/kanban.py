@@ -4,11 +4,16 @@
 **不并入** errors.TERMINAL_SQL 与 kpi 的九态口径：那是会话转录派生出来的另一套尺子，
 把两套混在一张表里，失败率分母会随看板排队长度漂移（FC-23 同条约束）。
 
-分派关系有一处必须如实的边界（2026-11-05 实测 inspect-robot-ws 板 27 张卡）：
-`task_links` 只有历史 2 行，created 事件的 `creator_task_id` 全为 null、`parents` 全空
-⇒ 统筹卡派发**没有结构化父子链**。所以「统筹卡派了哪些卡」只能按时间窗推断
-（统筹卡开跑之后新建的卡），输出里显式带 `attribution: time_window` 与
-`link_evidence`，不把它说成链接。
+分派关系有两条通道，本层**优先用结构链、无链才退回时间窗**（2026-11-05 实测
+inspect-robot-ws 板 27 张卡后确定的口径）：
+- `creator_task_id`（created 事件 payload）+ `task_links` 表：统筹卡**在自己板内建卡**
+  时 hermes 会写父卡 id，实测 5 张子卡各带父 id ⇒ 这是硬证据，能用就必须用；
+- 本轮由 openclaw 外部派单的 3 张卡（统筹卡本身 + 它派的两张执行卡）该字段为 null、
+  `parents` 为空 ⇒ 没有结构化父子链，只能按「统筹卡开跑之后新建的卡」推断。
+每张分派卡都带 `attribution`（`creator_task_id` / `time_window`）与 `link_evidence`
+实测计数，把「这是链接」和「这是推断」分开说，不含混（HC-21/HC-22 同族：
+上一版我据最近 8 条 created 事件全是 null 就写成「全为 null、没有结构链」，
+当场复算才看到历史轮次的 5 条非空——全称判断必须覆盖全量）。
 
 一切操作只读：连接一律 `mode=ro`，SQLite 在 ro 下拒一切写；库不存在时不建库、
 不落地，如实返回 missing 事实。
@@ -130,6 +135,7 @@ def _card(row: dict, trail: dict, now: int, stall_minutes: int) -> dict:
         "started_at": started,
         "completed_at": _ts(row.get("completed_at")),
         "elapsed_seconds": elapsed,
+        "heartbeat_at": beat,
         "heartbeat_age_seconds": beat_age,
         "max_runtime_seconds": limit_s,
         # 停滞判据两条独立：心跳没来 / 已跑超自己的预算
@@ -146,14 +152,22 @@ def _card(row: dict, trail: dict, now: int, stall_minutes: int) -> dict:
     }
 
 
-def _link_evidence(conn: sqlite3.Connection) -> dict:
-    links = _rows(conn, "SELECT COUNT(*) n FROM task_links")
-    attributed = _rows(
-        conn, "SELECT COUNT(*) n FROM task_events WHERE kind='created' "
-              "AND payload LIKE '%\"creator_task_id\": %' "
-              "AND payload NOT LIKE '%\"creator_task_id\": null%'")
-    return {"task_links": links[0]["n"] if links else 0,
-            "created_with_creator_task_id": attributed[0]["n"] if attributed else 0}
+def _creator_map(conn: sqlite3.Connection) -> tuple[dict, dict]:
+    """子卡 id → 父卡 id（created 事件的 creator_task_id 与 task_links 两条通道并集），
+    外加 link_evidence 实测计数——计数本身进输出，好让「用了哪条通道」可被当日复算。"""
+    parents: dict[str, str] = {}
+    attributed = 0
+    for row in _rows(conn, "SELECT task_id, payload FROM task_events WHERE kind='created'"):
+        cid = _payload(row).get("creator_task_id")
+        if cid:
+            attributed += 1
+            parents[str(row["task_id"])] = str(cid)
+    link_rows = _rows(conn, "SELECT parent_id, child_id FROM task_links")
+    for row in link_rows:
+        if row.get("parent_id") and row.get("child_id"):
+            parents.setdefault(str(row["child_id"]), str(row["parent_id"]))
+    return parents, {"task_links": len(link_rows),
+                     "created_with_creator_task_id": attributed}
 
 
 def board_snapshot(board: dict, now: int | None = None,
@@ -176,23 +190,31 @@ def board_snapshot(board: dict, now: int | None = None,
             if cutoff and (_ts(row.get("created_at")) or 0) < cutoff:
                 continue
             cards.append(_card(row, _event_trail(conn, row["id"]), now, stall_minutes))
-        orchestrators = [c for c in cards
-                         if c["assignee"] == ORCHESTRATOR_ASSIGNEE
-                         and c["status"] in ("running", "ready", "todo", "blocked")]
+        parents, link_evidence = _creator_map(conn)
+        slim_keys = ("id", "title", "assignee", "status", "elapsed_seconds",
+                     "heartbeat_age_seconds", "stalled", "overrun", "block_reason",
+                     "last_event")
+        coordinators = [c for c in cards if c["assignee"] == ORCHESTRATOR_ASSIGNEE]
         dispatches = []
-        for orch in orchestrators:
+        for orch in coordinators:
+            linked = [c for c in cards if parents.get(c["id"]) == orch["id"]]
             anchor = orch["started_at"] or orch["created_at"]
-            children = [c for c in cards
-                        if c["id"] != orch["id"] and anchor
-                        and (c["created_at"] or 0) >= anchor]
+            window = [c for c in cards
+                      if c["id"] != orch["id"] and anchor
+                      and (c["created_at"] or 0) >= anchor
+                      and parents.get(c["id"]) is None]
+            if linked:
+                chosen, how = linked, "creator_task_id"
+            elif orch["status"] in ("running", "ready", "todo", "blocked"):
+                # 没有结构链可依据时才用时间窗，并且把用过的锚点一起交出去
+                chosen, how = window, "time_window"
+            else:
+                continue
             dispatches.append({
                 "orchestrator": orch,
-                "attribution": "time_window",
-                "window_from": anchor,
-                "cards": [{k: c[k] for k in
-                           ("id", "title", "assignee", "status", "elapsed_seconds",
-                            "heartbeat_age_seconds", "stalled", "overrun",
-                            "block_reason", "last_event")} for c in children],
+                "attribution": how,
+                "window_from": anchor if how == "time_window" else None,
+                "cards": [{k: c[k] for k in slim_keys} for c in chosen],
             })
         out["cards_total"] = len(cards)
         out["running"] = [c for c in cards if c["status"] == "running"]
@@ -202,7 +224,7 @@ def board_snapshot(board: dict, now: int | None = None,
                                   if c["status"] in ("done", "archived")][-10:]
         out["stalled"] = [c for c in cards if c["stalled"] or c["overrun"]]
         out["dispatches"] = dispatches
-        out["link_evidence"] = _link_evidence(conn)
+        out["link_evidence"] = link_evidence
     except sqlite3.Error as exc:
         out["error"] = f"{type(exc).__name__}: {str(exc)[:160]}"
     finally:
@@ -271,14 +293,17 @@ def render(snapshots: list[dict]) -> str:
 
 
 def signature(snapshots: list[dict]) -> dict:
-    """监听用的变化指纹：每张卡只留「会变」的字段，指纹没变即进度没动。"""
+    """监听用的变化指纹：只放**绝对量**（状态、事件时刻、失败计数、受阻原因）与
+    两条已越限判据。绝不放 elapsed/心跳年龄——那是每次轮询都会动的派生值，
+    放进去「什么都没发生」也会被视为有进展，监听就成了刷屏机（实测自查发现）。"""
     sig = {}
     for s in snapshots:
         for key in ("running", "blocked", "queued", "stalled"):
             for c in s.get(key, []):
                 sig[f"{s['slug']}:{c['id']}"] = (
-                    c["status"], c["elapsed_seconds"], c["heartbeat_age_seconds"],
-                    c["stalled"], c["overrun"], c["block_reason"], c["last_event"])
+                    c["status"], c["last_event_at"], c["heartbeat_at"],
+                    c["consecutive_failures"], c["stalled"], c["overrun"],
+                    c["block_reason"])
     return sig
 
 

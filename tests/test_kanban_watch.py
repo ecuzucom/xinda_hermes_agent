@@ -99,10 +99,10 @@ def _make_board(root: Path, slug: str = "test-board") -> Path:
     return root
 
 
-def _snapshot(home: Path, **kw):
+def _snapshot(home: Path, now: int = NOW, **kw):
     boards = kb.discover_boards(home)
     assert len(boards) == 1, boards
-    return kb.board_snapshot(boards[0], now=NOW, **kw)
+    return kb.board_snapshot(boards[0], now=now, **kw)
 
 
 def test_dispatch_attribution_is_time_window_not_a_claimed_link(tmp_path):
@@ -164,6 +164,43 @@ def test_last_event_follows_timestamp_not_insert_order(tmp_path):
     assert child["last_event_at"] == NOW - 60
 
 
+def test_signature_does_not_drift_when_wall_clock_moves(tmp_path):
+    """轮询本身不是进展：事件没动、也没跨过阈值 ⇒ 指纹必须不变（否则 --watch 刷屏）。"""
+    home = _make_board(tmp_path)
+    early = _snapshot(home, now=NOW)
+    late = _snapshot(home, now=NOW + 120)
+    assert early["running"][0]["elapsed_seconds"] + 120 == late["running"][0]["elapsed_seconds"]
+    assert kb.signature([early]) == kb.signature([late])
+    # 但跨过停滞阈值是指纹该抓的真变化——不播报就等于没监听
+    assert kb.signature([_snapshot(home, now=NOW + 1200)]) != kb.signature([early])
+
+
+def test_structured_link_wins_over_time_window(tmp_path):
+    """有 creator_task_id 就必须按链接报，不许退回时间窗——链接是硬证据。"""
+    home = _make_board(tmp_path)
+    db = home / "kanban" / "boards" / "test-board" / "kanban.db"
+    conn = sqlite3.connect(db)
+    conn.executemany(
+        "INSERT INTO task_events (task_id, run_id, kind, payload, created_at) "
+        "VALUES (?,?,?,?,?)",
+        [("t_child_a", None, "created",
+          json.dumps({"creator_task_id": "t_orch", "parents": []}), NOW - 700),
+         ("t_child_c", None, "created",
+          json.dumps({"creator_task_id": "t_orch", "parents": []}), NOW - 620)])
+    conn.execute("INSERT INTO task_links (parent_id, child_id) VALUES ('t_orch', 't_child_b')")
+    conn.commit()
+    conn.close()
+
+    snap = _snapshot(home)
+    disp = next(d for d in snap["dispatches"] if d["orchestrator"]["id"] == "t_orch")
+    assert disp["attribution"] == "creator_task_id"
+    assert disp["window_from"] is None                  # 用链接时不交时间窗锚点
+    assert [c["id"] for c in disp["cards"]] == ["t_child_a", "t_child_b", "t_child_c"]
+    # t_blocked 没有时间戳链接 ⇒ 有链的分派里不该混进靠时间凑出来的卡
+    assert "t_blocked" not in [c["id"] for c in disp["cards"]]
+    assert snap["link_evidence"] == {"task_links": 1, "created_with_creator_task_id": 2}
+
+
 def test_render_and_signature_drive_the_watcher(tmp_path):
     snap = _snapshot(_make_board(tmp_path))
     text = kb.render([snap])
@@ -173,15 +210,17 @@ def test_render_and_signature_drive_the_watcher(tmp_path):
 
     assert kb.signature([snap]) == kb.signature([snap])           # 进度没动 ⇒ 指纹不变
     moved = _snapshot(_make_board(tmp_path / "b2"))
-    moved["running"][0]["heartbeat_age_seconds"] += 1
-    assert kb.signature([snap]) != kb.signature([moved])          # 心跳动了 ⇒ 指纹变
+    for c in moved["running"]:
+        if c["id"] == "t_child_a":
+            c["heartbeat_at"] += 1                                # 心跳真落了一次
+    assert kb.signature([snap]) != kb.signature([moved])          # 真进展 ⇒ 指纹变
 
 
 def test_watch_emits_once_per_change(tmp_path, monkeypatch):
     """监听的去重口径：进度没动的轮次不许反复播报，动了的必须播报。"""
     home = _make_board(tmp_path)
     seq = [_snapshot(home), _snapshot(home), _snapshot(home)]
-    seq[2]["running"][0]["heartbeat_age_seconds"] = 999
+    seq[2]["running"][0]["heartbeat_at"] = NOW - 1
     feed = iter(seq)
     monkeypatch.setattr(kb, "snapshot_all", lambda **kw: [next(feed)])
     slept: list[int] = []

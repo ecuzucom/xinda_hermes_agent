@@ -139,9 +139,11 @@ PYTHONPATH=. python3 -m hermes_board kanban --watch 60     # 监听：进度指�
 ```
 
 > `kanban` 读的是 **hermes kanban 自己的库与状态机**（todo/ready/running/blocked/done/archived），
-> 与上面九态口径分开统计、互不并入——并入会让失败率分母随排队长度漂移。它把分派归属如实标成
-> `time_window`：看板库里 `task_links` 为空、created 事件的 `creator_task_id` 为 null，统筹卡的父子分派
-> **没有结构化链接**，只能按「统筹卡开跑之后新建的卡」推断；`link_evidence` 当场给出这两个实测计数。
+> 与上面九态口径分开统计、互不并入——并入会让失败率分母随排队长度漂移。分派归属**两条通道，优先用结构链**：
+> 统筹卡在自己板内建的卡带 `creator_task_id`（实测 inspect-robot-ws 板 5 张）与 `task_links`，此时
+> `attribution=creator_task_id`；由外部（openclaw）派单、字段为 null 的卡没有结构链，退回按「统筹卡开跑之后
+> 新建的卡」推断并标 `attribution=time_window`。每张看板都同时给出 `link_evidence` 实测计数，
+> 「哪条通道用了几次」当场可复算，不把推断说成链接。
 
 本地小模型 agent（`oagent`，Ollama 推理；安装后同名 `oagent` 命令与 `python3 -m oagent` 等价）：
 
