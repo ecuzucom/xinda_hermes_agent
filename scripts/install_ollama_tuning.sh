@@ -50,9 +50,10 @@ fail() { echo "OLLAMA_TUNING_FAIL: $*" >&2; exit "${2:-2}"; }
 
 [ -e "$SRC" ] || fail "缺调优源文件 $SRC（设 OLLAMA_TUNING_SRC 指向真实 drop-in 内容）" 2
 
-# 1) 源文件必须真带这六个环境变量——缺任何一个都说明抄的是文档而非调优
-NEED=(OLLAMA_KEEP_ALIVE OLLAMA_KV_CACHE_TYPE OLLAMA_NUM_PARALLEL
-      OLLAMA_MAX_LOADED_MODELS CUDA_VISIBLE_DEVICES OLLAMA_MAX_QUEUE)
+# 1) 源文件必须真带这七个环境变量——缺任何一个都说明抄的是文档而非调优
+NEED=(OLLAMA_KEEP_ALIVE OLLAMA_FLASH_ATTENTION OLLAMA_KV_CACHE_TYPE
+      OLLAMA_NUM_PARALLEL OLLAMA_MAX_LOADED_MODELS CUDA_VISIBLE_DEVICES
+      OLLAMA_MAX_QUEUE)
 missing=""
 for v in "${NEED[@]}"; do
     grep -q "Environment=\"$v=" "$SRC" || missing="$missing $v"
@@ -120,7 +121,7 @@ fi
 systemctl restart "$UNIT" || fail "systemctl restart $UNIT 失败" 1
 echo "RESTARTED unit=$UNIT"
 
-# 4) 复算：服务端活着 + 六个变量真的进了 unit + 模型能重新装载
+# 4) 复算：服务端活着 + 七个变量真的进了 unit + 模型能重新装载
 for _ in $(seq 1 30); do
     curl -s -m 5 -o /dev/null http://127.0.0.1:11434/api/tags && break
     sleep 2

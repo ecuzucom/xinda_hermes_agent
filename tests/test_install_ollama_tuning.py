@@ -26,8 +26,9 @@ HUB = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 INSTALLER = os.path.join(HUB, "scripts", "install_ollama_tuning.sh")
 
 NEED_VARS = [
-    "OLLAMA_KEEP_ALIVE", "OLLAMA_KV_CACHE_TYPE", "OLLAMA_NUM_PARALLEL",
-    "OLLAMA_MAX_LOADED_MODELS", "CUDA_VISIBLE_DEVICES", "OLLAMA_MAX_QUEUE",
+    "OLLAMA_KEEP_ALIVE", "OLLAMA_FLASH_ATTENTION", "OLLAMA_KV_CACHE_TYPE",
+    "OLLAMA_NUM_PARALLEL", "OLLAMA_MAX_LOADED_MODELS", "CUDA_VISIBLE_DEVICES",
+    "OLLAMA_MAX_QUEUE",
 ]
 
 
