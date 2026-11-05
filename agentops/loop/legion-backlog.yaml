@@ -1094,6 +1094,7 @@ tasks:
     constraints:
       - "严格只读：继续走 `store.connect_readonly`，只多读一次 `task_runs`，不建库、不建 `HERMES_HOME` 目录、不写看板库（继承 `FC-35` 的边界）"
       - "两个口径都留、不静默替换语义：`attempt_elapsed_seconds`（与运行时 enforce 对齐，作为 `overrun` 判据）与 `total_elapsed_seconds`（首次启动至今，如实可读）；既有字段名若被复用须在 docstring 写明取哪张时钟"
+      - "落地前已知会被撞到的既有断言（当场复算 `grep -n elapsed tests/test_kanban_watch.py`）：`test_stall_and_overrun_are_two_independent_gauges` 的 `healthy[\"elapsed_seconds\"] == 600` 与指纹用例的 `early + 120 == late`，都按**首启时钟**写死 ⇒ 正确做法是新增字段而不是改 `elapsed_seconds` 的语义，否则等于把 `FC-35` 的监听指纹口径悄悄换掉"
       - "监听指纹 `signature()` 的越限布尔跟随 attempt 口径，且要处理重试回落：attempt 被 kill 重开后 `overrun` 由 true 变 false 是真恢复，不得当成抖动压掉——留用例钉住"
       - "缺 `current_run_id` 或 `task_runs` 行时回退首次启动，与运行时 `COALESCE` 同形，绝不因读不到就判健康（失败方向与 `FC-32` 的 stats 缺行判失败关闭一致）"
       - "不回改 `FC-35` 的 status/acceptance：本卡只登记其落地后发现的口径缺陷与复算数字"
