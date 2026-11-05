@@ -625,3 +625,42 @@ tasks:
       - tests/
     depends_on: []
     priority: 92
+
+  - id: FC-25
+    objective: 执行发布门 B1-3 的 A 半边（分层出仓）——把仍写着内部战线真名的机器读物换成占位符并补 *.example，把记录层散文按人类逐份点名的范围移出开源发布面；B 半边（NOTICE 反向宣称）已于 2026-11-05 落地，本卡补另一半：让「开源仓含真实代号」这个刚被承认的事实变成结构性不再含
+    inputs:
+      - "复算：git grep -l -iE 'xinda|yiye|yudao|rosclaw|inspect_robot_ws|phpcode' | wc -l → 64（入库文件总数 236，2026-11-05 当日读数；docs/11 §1 第 6 行的 54/206 是定稿时点快照，不抹平）"
+      - docs/11_开源就绪_Phase3.md §1 B1-3 收口块（当日裁定 A+B、B 先行；A 未落地的三条硬约束）
+      - docs/05_待批卡方案简报.md 当日 B1-3 裁定段（机器读物 5 份 / 记录层散文 16 份的分工依据）
+      - "机器读物清单（改名会断运行时寻址）：registry.legion.yaml（division id 与 repo/ledger 路径）、policies/xinda-zy.yaml 与 policies/yiye-main.yaml（按文件名被加载）、agentops/loop/legion-backlog.yaml（卡库本体）、scripts/install_ollama_tuning.sh 与 agentops/checks/staged_load.py 两处零星"
+      - 既有分层机制同构参照：HC-07/HC-09 的「运行现场文件 vs *.example 模板」——projects.yaml 已在本机 gitignore 且必然写绝对路径，A 就是把同一口径推到 registry/policies
+      - "编号说明：FC-24 由在飞统筹卡 t_b7588184 预留（其余零事件覆盖适配器的逐个修复），本卡避开该号以免一个 ID 两个含义；执行者若发现 FC-24 已被写入且题旨不同，以本卡 ID 为准，不要合并两卡"
+    constraints:
+      - 单写者优先：改 legion-backlog.yaml / registry.legion.yaml / docs/04 前任一文件有并发写者（git status 里以 M 出现且非本卡落点）即停手排队，不得并写（FC-11 单写者规则）
+      - 不许为让 all_gate 变绿而放宽 policies 的 tiers 结构或红线语义（safety/hil/deploy 类路径模式必须保留，只把项目专有名换成 src/<safety-module>/** 形态）
+      - 记录层出仓必须逐份由人类点名（docs/00_、01_、02_、03_、04_、05_、08_、09_、11_、12_ 与 docs/adr/0002、docs/adr/README、NOTICE 等 16 份），agent 不得推断哪些「大概可以不出仓」；未点名的留在仓内并按 B 口径承认
+      - 同步面不许漏：改名后必须同改 docs/README.md 索引（否则 test_every_doc_is_indexed_in_docs_readme 红）、README.md 对 docs/08 的指向、以及 docs/04 人读镜像（HC-22/FC-21 门）
+      - 已发布历史不可改写：远端 main 既有提交里的名字永久在（HC-24），本卡只修将来提交，不得为「看起来干净」做历史重写或 force push
+    acceptance:
+      - "复算 git grep -l -iE 'xinda|yudao|phpcode' 对 registry.legion.yaml 与 policies/*.yaml 为空（docs/11 §6 第 9 行析据的 A 分支）"
+      - "policies 改名后仍机判：python3 -c \"import yaml,glob;[print(f,sorted((yaml.safe_load(open(f)) or {}).get('tiers',{}))) for f in glob.glob('policies/*.yaml')]\" 输出路径模式不含内部/第三方项目真名"
+      - "每个改名后的机器读物都有对应 *.example，且裸克隆自带回退：rm 现场文件后 python3 -m agentops.loop.plan --check 与 python3 scripts/legion_check.py 仍分别 BACKLOG_OK / LEGION_OK divisions=3 drift=0"
+      - "bash scripts/all_gate.sh → ALL_GATE_OK（含 test_every_doc_is_indexed_in_docs_readme 与 docs/04 镜像门），两行复算命令与输出写回本卡 evidence"
+    evidence:
+      - docs/11_开源就绪_Phase3.md §1 B1-3（收口块，2026-11-05 B 半边落地读数 64/236）
+    risk_level: confirm
+    owner: architect
+    status: planned
+    approval: signoff 2026-11-05 用户会话批准：A+B、B 先行（B 已落地；A 执行中记录层出仓仍需逐份点名）
+    allowed_paths:
+      - registry.legion.yaml
+      - policies/
+      - templates/
+      - docs/
+      - README.md
+      - NOTICE
+      - .gitignore
+      - agentops/loop/legion-backlog.yaml
+      - tests/
+    depends_on: []
+    priority: 93
