@@ -4,6 +4,7 @@
 边界
     * 只读 backlog，只调用 host/hermes_kanban_submit.sh，不执行卡内任务；
     * 每 tick 最多建一张卡；同任务已有卡则跳过，避免重复派单；
+    * 全局在飞 ≤ MAX_GLOBAL_INFLIGHT（跨战线板统计），有卡在跑就不派新单；
     * flock 单实例、超时、审计 JSONL；不常驻、不重试、不自动合并/部署。
 
 用法
@@ -13,6 +14,7 @@
 """
 import argparse
 import fcntl
+import glob
 import json
 import os
 import re
@@ -29,6 +31,11 @@ DEFAULT_BOARD = "inspect-robot-ws"
 TITLE_MAX_BYTES = 200
 BODY_MAX_BYTES = 16384
 TICK_TIMEOUT = 120
+# G-2 方案 A（2026-11-05 人类批准，见 docs/05）：ollama 只有一个推理槽
+# （5.6GiB 权重 + 2.3GiB KV + 1.6GiB 计算图 = 9.5GiB，双槽 13.4GiB > 12GiB），
+# 多条泳道同打不是并行而是排队（实测中位 8s → 136s）。所以约束放在派单侧：
+# 全局在飞卡数 < 本值才允许建卡；改大不会变快，只会把延迟摊得更长。
+MAX_GLOBAL_INFLIGHT = 1
 # 项目角色各自对应同名 Hermes profile。缺 profile 时 tick 直接失败，
 # 避免再产生 coder-a/tester-a 那类无人认领的卡。
 PROFILE_MAP = {
@@ -61,7 +68,26 @@ def _hermes_bin():
     env = os.environ.get("INSP_HERMES_BIN", "")
     if env and os.access(env, os.X_OK):
         return env
-    return shutil.which("hermes")
+    found = shutil.which("hermes")
+    if found:
+        return found
+    # cron 的 PATH 是 /usr/bin:/bin，而 hermes 装在 nvm 的 node bin 下 ——
+    # 只认 PATH 的派单器会在 cron 里 100% 报「找不到 hermes 可执行文件」，
+    # 而这条错误在日志里静默刷了几天都没人发现（2026-11-05 复算：54 次）。
+    home = os.path.expanduser("~")
+    nvm = []
+    for path in glob.glob(os.path.join(home, ".nvm/versions/node/*/bin/hermes")):
+        try:
+            nvm.append((os.path.getmtime(path), path))
+        except OSError:
+            continue                      # 断链/权限问题直接跳过，不赌它可用
+    nvm.sort(reverse=True)
+    candidates = [p for _, p in nvm]
+    candidates += [os.path.join(home, ".local/bin/hermes"), "/usr/local/bin/hermes"]
+    for path in candidates:
+        if os.access(path, os.X_OK):
+            return path
+    return None
 
 
 def wrapper_board(wrapper_path):
@@ -95,6 +121,78 @@ def _card_titles(hermes_bin, board):
     if not isinstance(doc, list):
         return None, "kanban list JSON 结构未知"
     return [str(item.get("title") or "") for item in doc if isinstance(item, dict)], None
+
+
+def _division_boards(module_root):
+    """registry.legion.yaml 里的战线看板名（divisions 下的 - id:）。读不到返回空列表。
+
+    战线真源只存在于枢纽仓；各战线跑的是 host/ 的 vendored 副本，module_root 下没有
+    这份 registry。若不兜底到 WS_ROOT，闸就只看得见自己那块板 —— 跨战线串行形同没装。
+    """
+    ws_root = os.environ.get("WS_ROOT", "/tools/workspace")
+    candidates = [
+        os.path.join(module_root, "registry.legion.yaml"),
+        os.path.join(ws_root, "hermes-agent", "registry.legion.yaml"),
+    ]
+    path = next((p for p in candidates if os.path.isfile(p)), "")
+    if not path:
+        return []
+    try:
+        with open(path, encoding="utf-8") as fh:
+            lines = fh.readlines()
+    except OSError:
+        return []
+    boards, in_divisions = [], False
+    for line in lines:
+        if re.match(r"^divisions\s*:", line):
+            in_divisions = True
+            continue
+        if in_divisions and re.match(r"^\S", line):
+            break
+        if not in_divisions:
+            continue
+        matched = re.match(r"^\s*-\s+id:\s*(\S+)\s*$", line)
+        if matched and matched.group(1) not in boards:
+            boards.append(matched.group(1))
+    return boards
+
+
+def _board_running(hermes_bin, board):
+    """某看板 running 状态卡数；读不到返回 (None, 错误)，调用方按失败关闭处理。"""
+    cmd = [hermes_bin, "kanban", "--board", board, "stats"]
+    try:
+        proc = subprocess.run(
+            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, text=True, timeout=TICK_TIMEOUT, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+    if proc.returncode != 0:
+        return None, (proc.stdout or "").strip()[-300:]
+    matched = re.search(r"^\s*running\s+([0-9]+)\s*$", proc.stdout or "", re.M)
+    if not matched:
+        return None, "stats 输出里没有 running 行"
+    return int(matched.group(1)), None
+
+
+def _max_global_inflight():
+    raw = os.environ.get("HERMES_MAX_GLOBAL_INFLIGHT", "")
+    try:
+        value = int(raw)
+    except ValueError:
+        return MAX_GLOBAL_INFLIGHT
+    return value if value >= 0 else MAX_GLOBAL_INFLIGHT
+
+
+def _global_inflight(hermes_bin, boards):
+    """跨战线统计在飞卡数。返回 (总数, 明细, 错误)；任一看板读不到即失败关闭。"""
+    detail, total = {}, 0
+    for board in boards:
+        count, err = _board_running(hermes_bin, board)
+        if count is None:
+            return None, detail, f"{board}: {err}"
+        detail[board] = count
+        total += count
+    return total, detail, None
 
 
 def _write_order(project_root, task, body):
@@ -218,6 +316,27 @@ def main(argv=None):
         _audit(audit, action="skip_existing", task=task["id"], role=role,
                profile=profile)
         print(f"SKIP_EXISTING: {task['id']} 已有看板卡")
+        return 0
+
+    # 全局在飞闸：不止本板，所有战线板共用同一张 12GB 卡上的同一个推理槽，
+    # 因此别处的在飞卡同样要计入（registry.legion.yaml 是看板名的真源）。
+    inflight_boards = _division_boards(module_root)
+    for extra in (board, DEFAULT_BOARD):
+        if extra and extra not in inflight_boards:
+            inflight_boards.append(extra)
+    limit = _max_global_inflight()
+    running, lanes, inflight_err = _global_inflight(hermes_bin, inflight_boards)
+    if running is None:
+        _audit(audit, action="error", task=task["id"], detail=f"inflight: {inflight_err}")
+        print(f"ERROR: 在飞卡数读不到，失败关闭不派单: {inflight_err}", file=sys.stderr)
+        return 1
+    if running >= limit:
+        _audit(audit, action="skip_global_inflight", task=task["id"], role=role,
+               profile=profile, running=running, limit=limit,
+               lanes={k: v for k, v in lanes.items() if v})
+        busy = " ".join(f"{k}={v}" for k, v in lanes.items() if v) or "无"
+        print(f"SKIP_GLOBAL_INFLIGHT: 在飞 {running} >= 上限 {limit}，本 tick 不派单"
+              f"（{busy}）")
         return 0
 
     if args.dry_run:

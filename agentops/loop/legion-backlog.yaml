@@ -882,3 +882,75 @@ tasks:
       - docs/
     depends_on: [FC-30]
     priority: 88
+  - id: FC-32
+    objective: 把军团派单改成「全局在飞 ≤1」——单张 RTX 3060 12GiB 在 64K 窗口下只装得下一个推理槽（9.5GiB/槽，双槽 13.4GiB 溢出），跨战线并发不增吞吐只把中位时延从 8s 抬到 136s，所以限流必须落在派单侧而不是模型侧
+    inputs:
+    - 复算（2026-11-05 实测）：单槽 权重5.6 + KV(q8_0@64K)2.3 + 计算图1.6 = 9.5GiB，加载后 9847/12288 MiB；双槽 13.4GiB > 12GiB ⇒ OLLAMA_NUM_PARALLEL=1 是唯一可行值而非保守选择
+    - 并发-时延对照：调优前 76 条请求 21 条并发≥2、中位 8–9s；调优后 37 条里 36 条并发≥2（32 条并发 3+）、中位 136s
+    - 同 payload 主动测量口径（唯一可比，HC-28）：15,616 tokens / 12.7s = 1229.6 tok/s prefill、37.9 tok/s 生成
+    - 看板名真源：registry.legion.yaml 的 divisions id（inspect-robot-ws / xinda-zy / yiye-main）
+    constraints:
+    - 只改派单时机，不改卡内容、不改 allowed_paths、不动 risk_level 判据
+    - 任一战线看板 stats 读不到即失败关闭（退出码 1），不许猜「大概是空的」
+    - 看板名必须以 registry 为真源；战线 cron 跑 vendored 副本，module_root 下没有 registry 时要兜底 WS_ROOT/hermes-agent/，否则闸只看得见自己那块板
+    - 不改中枢 loop --max-cards 2 的现有口径（另一层限流，两者关系写进 docs/01）
+    - 传导到各执行点副本前必须先比 md5 并备份，确认副本无他人在写才覆盖
+    - 闸只数 running：一张卡挂在 running 会永久冻结派单，当前无自动超时（该后继裁定项已在 docs/05 登记，不自行加降级）
+    acceptance:
+    - python3 -m pytest tests/test_agent_loop_tick.py -q 全绿，且用例覆盖：跨战线忙也拦、全空才放行、战线副本 WS_ROOT 兜底找 registry、stats 缺 running 行判失败关闭
+    - bash scripts/all_gate.sh → ALL_GATE_OK
+    - 四份执行点副本（三战线 host/ + ~/.openclaw/scripts/）与枢纽 scripts/ 同一 md5
+    - 三战线 --dry-run 冒烟各取一行真值：inspect SKIP_GLOBAL_INFLIGHT（在飞 2），xinda/yiye SKIP_EXISTING（去重闸在前）
+    - docs/01 关键不变式 2 写明新口径与生效边界；docs/03 有对应 HC 行且被 git ls-files 可见的用例钉住（HC-06）
+    evidence:
+    - 2026-11-05 批准原话：「A 方案批准」（人类会话）
+    - 2026-11-05 落地：scripts/agent_loop_tick.py 新增 MAX_GLOBAL_INFLIGHT=1（HERMES_MAX_GLOBAL_INFLIGHT 可覆盖）、_division_boards/_board_running/_global_inflight 与 skip_global_inflight 审计
+    - 2026-11-05 复算：_global_inflight → inspect-robot-ws=2 xinda-zy=0 yiye-main=0 hermes-agent=0 ⇒ total=2 ≥ 1 ⇒ 拦
+    - 2026-11-05 副本传导：覆盖前四份 md5 全等（e0a05c3e…）⇒ 纯 vendoring 落后非他人在写；备份 /tmp/tick-vendor-backup-20261105_191230/ 与 /tmp/tick-vendor-backup-20261105_193105-pathfix/
+    - 2026-11-05 用例：python3 -m pytest tests/test_agent_loop_tick.py -q → 13 passed；bash scripts/all_gate.sh → ALL_GATE_OK（479 passed）
+    - 教训收编：docs/03 HC-30（框架侧修复必须在执行点复算）、HC-31（cron PATH 与登录 shell 不同，派单行 54 次静默失败；本卡顺带把执行点从三处纠正为四处）
+    - 未覆盖项如实登记：中枢 loop --max-cards 2 未同步改；running 挂死的超时未做（见 docs/05 G-2 缺口 ②③）
+    risk_level: auto
+    owner: engineer
+    status: done
+    approval: signoff 2026-11-05 用户会话批准：A 方案批准（G-2 派单侧全局在飞 ≤1）
+    allowed_paths:
+    - scripts/agent_loop_tick.py
+    - tests/test_agent_loop_tick.py
+    - scripts/install_front_tick_cron.sh
+    - docs/01_军团调度协议.md
+    - docs/03_自我学习日志.md
+    - docs/05_待批卡方案简报.md
+    depends_on: []
+    priority: 95
+  - id: FC-33
+    objective: 收窄 built-in 工具面把会话首轮 prefill 质量拿回来——首轮静态前缀实测吃掉 64K 窗口的 51–55%，其中 98% 是 33 个工具的 schema，而零前缀复用（cache_read_tokens=0）让每个请求重付整段，这是 ollama 调优（HC-25）之后剩下的第二刀
+    inputs:
+    - '复算：~/.hermes/profiles/<role>/logs/agent.log 的 API call #1 in= → engineer/coordinator 各 6 次采样为 33,296–35,724 tokens'
+    - 复算：engineer state.db 的 system_prompts.prompt blob=66,577 chars，其中 {"tools":[…]} 占 65,405（98%）、33 个工具（与 toolsets.py 的 coding toolset 吻合）
+    - 复算：sessions 表 sum(input_tokens)=7,253,402（engineer）/7,268,262（coordinator），cache_read_tokens=0
+    - 零调用面：9 profile、2026-10-27→11-05、1,588 次调用样本下九个工具 schema 合计 21,036 chars ≈ 5,259 tokens ≈ 前缀 15.7%（tokens 换算按 Hermes 自己的 CHARS_PER_TOKEN=4）
+    - 机制：agent.disabled_toolsets（config_defaults.py:279、cli_init_mixin.py:321）可按 profile 下发
+    constraints:
+    - 未裁三点不得代裁：① tool_search/tool_call/tool_describe/skills_list 是延迟加载桥（agent_init.py:1116 注释明写会连带 drop delegate 子会话）⇒ 本卡默认不关；② kanban_block/kanban_request_review 零调用分不清「流程没用」还是「流程不需要」，删它改的是军团行动空间；③ 本仓 config.yaml 注释「74KB + 21 个工具」是旧转录，当日实测 33 个（HC-02 同族），引用前必须复算
+    - 工具面属权限面：变更后必须过两套守卫评测并逐条比对，任一条 allow→deny 退化即整体否决（agentops.evals.run 现值 cases=14 deny=10；agentops_hub.evals 现值 total=12 deny=9）
+    - 不改 ollama 侧配置（FC-32 与调优 unit 已定口径），不降窗口（MINIMUM_CONTEXT_LENGTH=64_000 由 agent_init.py:2069 硬拒，属另一条 human 议题）
+    - 每关掉一组工具都要留可回退路径，配置改法写进 evidence，不靠记忆
+    - 禁用生产时延分布自证有效（HC-28）：结论只认同 payload 主动测量
+    acceptance:
+    - 改前后同一口径两张差值表：system_prompts blob 字节数 + 工具数；首轮 in= token 数（同 profile 至少 3 次采样）
+    - 同 payload 主动测量 prefill 秒数差值（口径继承 15,616 tokens / 12.7s = 1229.6 tok/s）
+    - 两套评测集全绿且 allow→deny 增量为 0
+    - 一张真实卡端到端跑到 done，证明被删工具不是隐形必需
+    - bash scripts/all_gate.sh → ALL_GATE_OK
+    evidence:
+    - 2026-11-05 勘察数字见 inputs；本卡未开工，落地后按实测补齐
+    risk_level: confirm
+    owner: engineer
+    status: planned
+    approval: pending_human
+    allowed_paths:
+    - docs/05_待批卡方案简报.md
+    - docs/03_自我学习日志.md
+    depends_on: []
+    priority: 70

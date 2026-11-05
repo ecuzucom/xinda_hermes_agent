@@ -141,3 +141,32 @@ def test_next_names_pending_human_cards(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "NO_TASK" in out, out
     assert "AG-90" in out and "human" in out, out
+
+
+# --------------------------------------- 顶格键重复（HC-32 事故的机判化）
+
+def test_duplicate_root_tasks_key_raises(tmp_path):
+    """yaml.dump 整份文档拼在尾部 = 多一个顶格 `tasks:` ⇒ 后者静默遮蔽前者。
+
+    2026-11-05 真实发生过：28 张卡的台账当场「只剩 2 张」，且 PyYAML 不报错。
+    """
+    import yaml
+    path = tmp_path / "backlog.yaml"
+    good = yaml.safe_dump(_backlog(["AG-01", "AG-02"]), allow_unicode=True)
+    shadow = yaml.safe_dump(_backlog(["AG-99"]), allow_unicode=True)
+    path.write_text(good + shadow, encoding="utf-8")
+    assert len(yaml.safe_load(path.read_text(encoding="utf-8"))["tasks"]) == 1  # 遮蔽真实存在
+    with pytest.raises(ValueError, match="顶格键重复"):
+        plan.load(str(path))
+
+
+def test_live_legion_backlog_has_one_tasks_key():
+    """真台账只允许一个顶格 `tasks:`，且顶格键不重复。"""
+    legion = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                          "agentops", "loop", "legion-backlog.yaml")
+    if not os.path.isfile(legion):
+        pytest.skip("legion-backlog.yaml 不在盘上")
+    assert plan._duplicate_root_keys(legion) == []
+    data = plan.load(legion)
+    ids = [t["id"] for t in data["tasks"]]
+    assert len(ids) == len(set(ids))

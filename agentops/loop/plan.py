@@ -41,9 +41,32 @@ TRANSITIONS = {
 }
 
 
+def _duplicate_root_keys(path):
+    """扫顶格键找重复。PyYAML 对重复键不报错，后者**静默覆盖**前者 ⇒ 台账当场只剩最后几张卡。
+
+    真实事故（2026-11-05，HC-32）：往 legion-backlog.yaml 追加卡片时把 yaml.dump 的
+    整份文档拼在文件尾部，多出一个顶格 `tasks:`，28 张卡瞬间被 2 张遮蔽。
+    """
+    keys = []
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                hit = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)[ \t]*:(?:[ \t]|$)", line)
+                if hit:
+                    keys.append(hit.group(1))
+    except OSError:
+        return []
+    return sorted({k for k in keys if keys.count(k) > 1})
+
+
 def load(path=None):
     """读卡库：现场 `backlog.yaml` 优先，缺失时回退入库模板（`HC-09`）。"""
-    data = paths.load_yaml_with_example(path or BACKLOG, "BACKLOG")
+    resolved = path or BACKLOG
+    data = paths.load_yaml_with_example(resolved, "BACKLOG")
+    if os.path.isfile(resolved):
+        dup = _duplicate_root_keys(resolved)
+        if dup:
+            raise ValueError(f"卡库顶格键重复（后者覆盖前者，卡会无声消失）: {dup}")
     validate(data)
     return data
 

@@ -68,6 +68,14 @@ CRON_BAK_DIR="$LOG_DIR/cron"
 [ -f "$BACKLOG" ] || fail "缺现场台账 $BACKLOG" 2
 [ -x "$WRAPPER" ] || fail "缺可执行派单入口 $WRAPPER" 2
 
+# cron 的 PATH 只有 /usr/bin:/bin，而 hermes 常装在 nvm 的 bin 下 ⇒ 裸 cron 行
+# 每次都是「找不到 hermes 可执行文件」。本机那条 INSP agent-loop-tick 就是这样
+# 静默死了 54 次（日志 2026-11-05 仍在报）。所以派单行必须自带解析好的绝对路径，
+# 不能指望登录 shell 的 PATH。
+HERMES_BIN="${INSP_HERMES_BIN:-$(command -v hermes || true)}"
+[ -n "$HERMES_BIN" ] && [ -x "$HERMES_BIN" ] \
+    || fail "找不到 hermes 可执行文件（cron 行需要绝对路径；装完 nvm 会话里跑本脚本，或显式给 INSP_HERMES_BIN）" 2
+
 if [ "$MODE" = "rollback" ]; then
     latest="$(ls -1t "$CRON_BAK_DIR" 2>/dev/null | grep "^crontab.$SLUG" | head -1)"
     [ -n "$latest" ] || fail "找不到 $CRON_BAK_DIR 下本战线的 crontab 备份" 2
@@ -127,7 +135,7 @@ fi
 printf '%s\n' "$SCHEDULE" | grep -Eq '^[^ ]+( +[^ ]+){4}$' \
     || fail "刻度不是 5 段 cron: '$SCHEDULE'" 2
 
-LINE="$SCHEDULE /usr/bin/python3 $TICK --project-root $PROJECT_ROOT >> $LOG_DIR/agent_loop_tick.cron.log 2>&1 $MARKER"
+LINE="$SCHEDULE INSP_HERMES_BIN='$HERMES_BIN' /usr/bin/python3 $TICK --project-root $PROJECT_ROOT >> $LOG_DIR/agent_loop_tick.cron.log 2>&1 $MARKER"
 echo "刻度: $SCHEDULE"
 echo "将写入: $LINE"
 [ -n "$JOB_ID" ] && echo "将移除 hermes 作业: $JOB_ID ($JOB_NAME)"
