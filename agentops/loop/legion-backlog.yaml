@@ -801,6 +801,8 @@ tasks:
       - "2026-11-05 副本实测（两份副本，各跑一次，数字按副本说清）：A=/tmp/fc24_reingest.db 先跑 `--force --full`（无 replace）→ opencode 任务 50 陈旧 + 6 新归因 = 56 条并存（这就是 RED）；B=/tmp/fc28_replace.db 从生产库原样复制后跑 `--force --full --replace` → pruned=50、opencode 任务 50→6"
       - "号取 FC-29 而避开 FC-28：docs/03 的 HC-27 明文把 FC-28 预留给 scripts/config_surface_audit.py（单写者规矩下不抢别人点过的号）"
       - "2026-11-05 只读复算：生产基线 failure_rate 0.3894（=用户报的 38.9%），副本 opencode replace 后 0.3842（-0.52pp，opencode 只占 2019 条失败里的 50 条，故幅度小，如实记录）"
+      - "【生产库已执行，2026-11-05 19:3x】授权口径：人类对「要提交或要对生产库执行 --replace，说一声」回的是『按你建议执行』，据此按最窄范围动手——先 cp 出备份 `state/board.db.pre-replace-fc29`（199651328 字节，gitignore 内不入库），再只跑 `ingest --cli opencode --full --force --replace --no-analyze`。结果：pruned=50、opencode 50→6（4 model_unavailable + 2 auth_failed，interrupted 残留 0）；逐 CLI 任务数差仅 opencode -44，openclaw/qoder-segments/hermes/codex/qoder-cn/qoder-plan/oagent/claude 全 +0；表级 sessions +6、events +8、model_calls +2，tool_calls/issues/runs/lessons +0；failure_rate 0.3894 → 0.3842（-0.52pp，terminal 5185→5141、fail 2019→1975）"
+      - "写范围刻意停在 tasks/events/model_calls/sessions：`--no-analyze` 是因为 refresh 会连带跑 `states.reconcile_stale_plan`（7 天规则会把别的 qoder-plan 排队卡改判成 interrupted），那属于挪动未授权的面，留给调度 tick 或人类点名；备份文件先留着，验完由人类决定删不删"
     risk_level: auto
     owner: engineer
     status: done
