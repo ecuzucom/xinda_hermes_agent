@@ -283,6 +283,13 @@ python3 -m pytest tests/ -q -rs 2>&1 | grep SKIPPED
   "none may be contributed to it (see CONTRIBUTING.md)" —— 目前是指向不存在文件的断链。→ **必须建**（建了那条 skip 就转 pass）。
 - `SECURITY.md`：本框架的安全面是真实的（`fire_exec` 联锁、safety 阈值、profile ACL、guard 越界拦截、
   自动闭环的 human 档拒绝），且 `README.md` 「安全声明」段已经在讲纵深防御 → **必须建**（漏洞报告渠道 + 受支持版本 + "凭据不进 issue"口径）。
+
+> ⚠ **2026-11-05 就地注记（不改写上面的历史正文）**：两文件已按 §4.4 要点建成入库，
+> 上面那条 `ls` 与 `grep SKIPPED` 的读数自此失效——复算以命令此刻输出为准：
+> `ls CONTRIBUTING.md SECURITY.md` → 两个文件都在；
+> `python3 -m pytest tests/ -q -rs` → `SKIPPED` 那一行消失（§6 第 5 行判据达成）；
+> `python3 scripts/check_privacy.py CONTRIBUTING.md`、`python3 scripts/secret_scan.py .` → 退出码 0 / `SECRET_SCAN_OK`。
+> `SECURITY.md` 里刻意不写下游战线的联锁名（§6 第 9 行的脱敏裁定仍是 human 档，未批）。
 - 二者内容见 §4.4 的骨架要点。
 
 ---
