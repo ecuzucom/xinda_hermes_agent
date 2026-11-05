@@ -612,9 +612,13 @@ tasks:
       - "bash scripts/all_gate.sh → ALL_GATE_OK，tests/test_board.py::test_codex_adapter_and_derive 不回归"
     evidence:
       - "2026-11-05 探针：/tmp/probe.db 干净重采 codex 仍 interrupted=506 success=49；相邻重复 user 去重模拟只把 555→444、失败率 91.2%→89.0%，证明去重不足以免因，必须补终态信号"
+      - "RED 对照（git show 46820b0^ 版适配器跑同一夹具）：轮次=4 全 interrupted、model_calls=0、events=0，标题被注入块占了（'# AGENTS.md instru'）；修后轮次=1 status=success、model_calls=2、events=1、标题='把 FC-23 的适配器修好'"
+      - "170 个真实文件复算（python3 -m hermes_board --db /tmp/probe2.db ingest --cli codex --full --no-analyze）：tasks 555→173、interrupted 506→107、success 49→66、model_calls 0→2633、events 2→50（48 条 turn.finished 落库）；codex 失败率 91.2%→61.9%"
+      - "残余 107 条经逐文件 payload 盘点为真·无输出：105 条无 agent_message/task_complete/item_completed/token_count 任一素材，43 条源文件 ≤8 行（只有 session_meta/user_message/turn_context），不再属本卡的观测缺口范围"
+      - "acceptance 第 4 条未过：bash scripts/all_gate.sh → ALL_GATE_FAIL，7 条红全在 tests/test_install_ollama_tuning.py（别人在本工作树未提交的 scripts/install_ollama_tuning.sh 改动，5 insert/4 delete）；本卡范围内 tests/test_board.py+test_derive_states.py+test_kpi_report_states.py+test_clone_bootstrap.py 共 69 passed"
     risk_level: auto
     owner: engineer
-    status: planned
+    status: in_progress
     approval: none
     allowed_paths:
       - hermes_board/adapters/
