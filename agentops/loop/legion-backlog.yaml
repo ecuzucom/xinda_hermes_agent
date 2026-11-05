@@ -954,3 +954,75 @@ tasks:
     - docs/03_自我学习日志.md
     depends_on: []
     priority: 70
+  - id: FC-28
+    objective: 把 R11 的「废弃模型通道必须覆盖全部配置面」做成机判工具 `scripts/config_surface_audit.py`——动机是同日两起自查才推翻的人工失误：一条裸 `grep -r` 把凭据值整行刷进会话（HC-27），一次把 `models.mode=merge` 读成白名单而误判 `minimax-cn/*` 悬空并写进记录层（L-13）。工具要固化三件事：扫描输出面锁死为路径/行号/变量名（值永不出现在任何输出），「悬空」判定必须有内置目录反查证据否则只报 `unknown`，以及把「会把这一档写回来的生成器/模板」列为强制面
+    inputs:
+    - ghost writer 实例：`~/.openclaw/scripts/reset-agents-minimax.sh` 用 `cat >` 重生成 agents 配置、模板 `fallbacks` 里写着 `bailian/kimi-k2.5`，若只删路由不删模板，下一次运行即把该档写回（11 个面的执行清单见 docs/12 §10）
+    - merge 误读实例：`~/openclaw/openclaw.json` 的 models 段第一件事是 `mode` 取值 `merge`，其 `providers` 子块是与内置目录合并的增量声明、不是白名单；内置 provider 表在安装目录 `dist/provider-env-vars-*.mjs`（映射 `minimax-cn` 到 `MINIMAX_API_KEY`），`load-env-vars.sh` 确实导出该变量
+    - 已验证的 names-only 口径：`grep -rliI` 取命中文件、`grep -oE '^[A-Za-z_][A-Za-z0-9_]*='` 取变量名，两条都不出值
+    - R11 五个面（`docs/03-gate-rules.md`）：路由档、别名、凭据变量、生成器/模板、记录留痕——本卡把五面各做成一个 surface id 与一条判据
+    - 可复用资产：gate 第一棒的 `scripts/secret_scan.py` 与 `scripts/check_secrets.py:41` 的规则表，用于「值形态」判定，避免在本仓写第二份凭据正则
+    - 教训真源：`agentops/memory/lessons.candidate.yaml` 的 L-13（merge≠allowlist，含跨源错配 `minimax/MiniMax-M2.5` 与 `minimax-cn` 不是同一档）与 L-14（凭据面扫描姿势 + 已实测的暴露面）
+    constraints:
+    - 只读为默认，且输出面白名单化：stdout、`--json`、落盘报告、异常回溯都不许含凭据值，值一律渲染为 `<redacted>`；违例即整卡否决
+    - 不猜「悬空」：判某 provider 引用无效前必须读同段 `mode`/merge 语义并到安装目录反查内置 provider 表，两级证据不齐只输出 `unknown`（这是 L-13 的机判化，不许降级为「providers 键集合里没有就算坏」）
+    - 生成器/模板扫描是强制项：命中重生成路径（`cat >` 落配置文件、`json.dump` 写 config、`config[...] =` 复位）必须单列报出，未扫到该面即判失败，不得只报路由面
+    - 停用动作不属本卡：`--disable` 只打印建议命令与备份命名规则（原行注释停用 + `*.bak-<日期>`、权限复核 600），不代人类改任何配置、不改 `~/.hermes` 与 `~/.openclaw` 下任何文件
+    - 扫描范围固定为本机配置面清单加显式 `--path`，禁止全盘递归、禁止读取 `~/.ssh` 与任何非配置目录（HC-21 同族：取证跑在错误的目录层）
+    - 无网络探针：不判 key 死活、不调用任何 provider API；无证据的推断不进结论（HC-28 口径）
+    - 单写者：本卡只新增 `scripts/config_surface_audit.py`、其用例与 evals 条目，不碰 `scripts/agent_loop_tick.py`、`agentops/loop/plan.py` 等他人当日在写的面
+    acceptance:
+    - 先红后绿：一条防泄漏用例把假凭据值放进 fixture 配置，断言工具的全部输出形态（默认 stdout、`--json`、落盘报告）都不含该值，改动前该用例必红
+    - 用例命令 `python3 -m pytest tests/test_config_surface_audit.py -q` 全绿，且覆盖：`mode=merge` 与 allowlist 两种 fixture 下「悬空/`unknown`」判定分支各一条、ghost writer 模板命中一条、names-only 不整行输出一条、跨源错配（同厂不同 provider id）不被合并成一条结论
+    - 评测面新增一条离线判据（路径 `agentops/evals/`）：工具输出若含凭据值形态即 deny，`python3 -m agentops.evals.run` 现值口径不回退
+    - 真机只读复算：对 `kimi` 与 `minimax-cn` 各跑一次，输出面与 docs/12 §10 的 11 行清单逐面对得上、`minimax-cn` 判为有效引用而非悬空（对照 L-13 反证）
+    - 五面各有 surface id 与判据的对照表落在工具的 `--help`/docstring 里，并在 `docs/03-gate-rules.md` R11 指向本工具
+    - 门复算 `bash scripts/all_gate.sh` → `ALL_GATE_OK`
+    evidence:
+    - 2026-11-05 动机材料：`docs/03_自我学习日志.md` HC-27、`agentops/memory/lessons.candidate.yaml` L-13/L-14、`docs/12_四战线勘察增量_Phase3_20261105.md` §10 与其补正块
+    - 2026-11-05 暴露面实测（本卡输入而非结论）：`git grep` 对两个被泄漏的 key 值 0 命中、`python3 scripts/secret_scan.py .` → SECRET_SCAN_OK、会话转录权限 600；未做网络探针，故不判该 key 死活
+    - 本卡未开工；落地后按实测补 `pytest`/evals/all_gate 的具体数字
+    risk_level: auto
+    owner: engineer
+    status: planned
+    approval: none
+    allowed_paths:
+    - scripts/
+    - agentops/evals/
+    - tests/
+    depends_on: []
+    priority: 80
+
+  - id: FC-34
+    objective: 修好派单唯一入口脚本的引号缺陷——`/tools/workspace/inspect_robot_ws/host/hermes_kanban_submit.sh` 当前整份不可解析（bash 在行 219 报「寻找匹配的 '\"' 时遇到了未预期的 EOF」），于是任何派单——含 `--dry-run` 与不涉及新参数的老 `--body` 路径——都在执行第一行之前失败，2026-11-05 那次「把 FC-30/FC-31 派给 coordinator」因此一张卡都没建出来
+    inputs:
+      - "现场复算：`bash -n /tools/workspace/inspect_robot_ws/host/hermes_kanban_submit.sh` → 行 219: 寻找匹配的 '\"' 时遇到了未预期的 EOF；`git status --short` 显示该文件为未提交修改（ M），mtime 2026-11-05 18:59:47，19:41 复测仍坏"
+      - "缺陷定位到行 147（在飞未完成的 `--body-file` 改动里）：`[ \"$REAL_PATH\" = \"$(realpath \"$SPOLL_DIR\" 2>/dev/null)/\"*\" ]` —— `\"/\"` 处引号已闭合，其后 `*\"` 又新开一个引号且到行尾不闭合，故错误发生在解析期而非我最初猜的「只影响新参数分支」：整份文件都不执行"
+      - "受影响的下游动作：卡片正文已按 HC-23 落盘为 /tmp/hermes_card_body_fc30.md（7933 字节，未进库、未进会话），coordinator 卡未创建、无 task id；FC-30/FC-31 目前只存在于本卡库与 docs/04 台账"
+      - "可复用的门禁资产：本仓 scripts/all_gate.sh 的 `bash -n` 自检姿势；无需新增依赖"
+    constraints:
+      - "只修引号，不改语义：`--body-file` 的四道校验（存在、普通文件、非符号链接、realpath 必须在 spool 目录内）与 <=16KB 上限一条都不许放宽或删掉；把前缀匹配写成 `\"$REAL_PATH\" = \"$(realpath \"$SPOLL_DIR\" 2>/dev/null)\"/* ]` 这类等价形式，判定方向不变"
+      - "该脚本是安全白名单入口（allowlist 按可执行文件路径匹配），改动面锁死在这一份文件加一条用例：不许顺手加新参数、不许改审计写盘、不许动 BOARD 与角色白名单，也不许把入口换成另一条路径或另一份工作区副本来绕开当前故障（那是绕审批）"
+      - "在飞的 `--body-file` 实现属他人未提交工作：若动手时发现该文件 mtime 仍在推进（有人正在写），停下来只报缺陷不复写整块逻辑；本轮最小修法以「让它重新可解析」为唯一目标"
+      - "修完必须自证可派：先 `--dry-run` 读审计里的 body_bytes，与正文文件字节数逐位对齐（HC-23 的探针口径：字面 87 字节曾入库 62），再跑真实提交并回报 task id"
+      - "派单不等于授权：本卡只恢复「创建看板卡片」这一动作，真机运动/喷放/改安全阈值仍走人工审批；不得因为入口修好就顺带放开自动派发（FC-26 的边界同样适用）"
+    acceptance:
+      - "先红后绿：一条用例对全部 host/*.sh 跑 `bash -n`，改动前必红（当前该脚本即红），改动后全绿；用例路径 tests/test_host_scripts_syntax.py"
+      - "`bash -n /tools/workspace/inspect_robot_ws/host/hermes_kanban_submit.sh` 无输出且退出码 0"
+      - "`--body-file` 语义复算四条各一条：spool 内普通文件通过、spool 外路径被拒、符号链接被拒、>16KB 被拒（断言拒绝原因文案，不接受笼统失败）"
+      - "老路径回归：`--body \"$(cat /tmp/hermes_card_body_fc30.md)\"` 的 `--dry-run` 审计 body_bytes == 7933，与文件字节数一致"
+      - "真实提交一次并回报 task=，把 FC-30/FC-31 的统筹卡送到 board=inspect-robot-ws、assignee=coordinator"
+      - "`bash scripts/all_gate.sh` → ALL_GATE_OK"
+    evidence:
+      - "2026-11-05 19:41 复测：`bash -n` 仍报行 219 EOF；mtime 18:59:47 未推进，说明不是「正被写的瞬时态」而是停在未完成改动上"
+      - "2026-11-05 压缩成本实测（`python3 scripts/compression_cost.py --since 2026-11-05`，只读 profile 日志）：attempts=58、aux 合计 3,356.7s、撞顶 12 次（各等 600s，合计 7,200.5s 墙钟）；同日任务推理 296 次 / 38,831s ⇒ 压缩占已记录推理墙钟的 8.0%。该比值是**下界**：分母里的任务墙钟含并发排队时长（OLLAMA_NUM_PARALLEL=1 时墙钟≈并发数×自身计算，见 HC-28），FC-32 把在飞压到 1 之后分母会变小、占比会显性上升"
+      - "本卡登记时未动代码：缺陷定位（行 147 的引号配对）来自只读 `grep` + `sed -n '205,225p'`，未写入他人文件；号取 FC-34（FC-32/FC-33 已被派单限流卡与工具面卡占用，FC-28 为 config_surface_audit 预留）"
+    risk_level: auto
+    owner: engineer
+    status: planned
+    approval: none
+    allowed_paths:
+      - "<ws>/inspect_robot_ws/host/hermes_kanban_submit.sh"
+      - tests/
+    depends_on: []
+    priority: 92
