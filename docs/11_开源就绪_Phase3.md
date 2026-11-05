@@ -48,7 +48,7 @@
 | 3 | 三项目全部 `enabled:false` 是**正确**状态；开启前有四类硬缺口（方言、双真源、policies 无红线、脏工作区） | `PYTHONPATH=. python3 -m agentops_hub.loop --check` → 4 条 FAIL 行 | §2 |
 | 4 | 开源包目前**只有"克隆即用"这一条真路**：`pip install` 装出来的包按现有 README 命令跑不起来 | `python3 -c "import agentops_hub.util as u;print(u.hub_root())"` | §4.2 |
 | 5 | 调度侧存在**容量超售**：两条互不知情的调度链名义日派发 9 卡，而编制配额是 ≤3 并行 + 单写者 | `sed -n '26,40p' docs/01_军团调度协议.md` + `grep max-cards bin/loop-runner` | §4.1 |
-| 6 | 54/206 个入库文件仍写着内部战线真名（xinda/yiye/yudao/rosclaw/inspect_robot_ws/phpcode），而 `NOTICE` 宣称"business module names … deliberately excluded" | `git grep -l -iE "xinda\|yiye\|yudao\|rosclaw\|inspect_robot_ws\|phpcode" \| wc -l` | §1 B1-3 |
+| 6 | 54/206 个入库文件仍写着内部战线真名（xinda/yiye/yudao/rosclaw/inspect_robot_ws/phpcode），而 `NOTICE` 宣称"business module names … deliberately excluded" —— **2026-11-05 人类裁定 `A+B，B 先行`，B 半边已落地**（`NOTICE` 反向宣称删除，README 加对外发布口径；判据「`NOTICE` 文案与实测自洽」成立），A 半边（登记面/策略面/记录面改名出仓）另卡执行，见 §1 B1-3 收口块 | `git grep -l -iE "xinda\|yiye\|yudao\|rosclaw\|inspect_robot_ws\|phpcode" \| wc -l` | §1 B1-3 |
 | 7 | `priority` 的文档语义与代码排序**相反**，两种方言模板各写一头 → 开源前必须一处裁定 + 用例钉住 | `grep -n "priority" docs/02-card-schema.md templates/backlog.example.yaml agentops/loop/backlog.example.yaml` + `sed -n '92,94p' agentops_hub/plan.py` | §4.3 |
 | 8 | **zip/tar 解包快照上门禁第 2 联必红**（`git archive` 不带 `.git` → 模板 5 条 `commit: HEAD` 全部不可解析），所以"新克隆即可复算"只对 `git clone` 成立 | `cd /tmp/snap && python3 -m pytest "tests/test_doc_facts.py::test_memory_check_is_green_on_the_example_template" -q` → `1 failed` | §1 B1-5 + §5 步骤 4 |
 | 9 | `bin/oagent` 垫片无条件 `cd "$HERE"` + `--cwd` 缺省取 `os.getcwd()` → **经垫片启动的写根是本仓**，而 README 称 `oagent` 为"只读分析型 agent"（只有 `plan` 模式真只读） | `grep -n 'cd "\$HERE"' bin/oagent`；`grep -n "cwd = args.cwd or os.getcwd()" oagent/cli.py`；`grep -n "只读分析型" README.md` | §1 B1-6 + §4.2 |
@@ -178,7 +178,7 @@ git status --porcelain                                    # 必须为空才算"�
 ### B1-3 · `NOTICE` 的脱敏宣称与入库现实相反（需人类裁定，不可由 agent 单方改）
 
 ```bash
-sed -n '58,71p' NOTICE                              # 宣称 host paths / account names / business module names 已被刻意排除
+sed -n '58,89p' NOTICE                              # Provenance 段（2026-11-05 收口后：承认代号保留、只排除源码/凭据/可寻址主机信息）
 git grep -l -iE "xinda|yiye|yudao|rosclaw|inspect_robot_ws|phpcode" | wc -l   # 实测 >0，且分布在三个层
 ```
 
@@ -206,6 +206,27 @@ git grep -l -iE "xinda|yiye|yudao|rosclaw|inspect_robot_ws|phpcode" | wc -l   # 
 **发布前判据**（不管选哪档都要成立）：
 `python3 -c "import yaml,glob;[print(f,sorted((yaml.safe_load(open(f)) or {}).get('tiers',{}))) for f in glob.glob('policies/*.yaml')]"`
 输出的路径模式里不再出现任何第三方/内部项目真名，或 `NOTICE` 文案与之自洽。
+
+**收口（2026-11-05，人类裁定 `A+B，B 先行`）**：本门是 `human` 档，agent 不得单方选档；
+上表 A/B/C 由战线主人在当日裁定，选择是**两档都要做、B 先落地**——理由与当日实况一致：
+B 只让宣称与现实重新一致（1 个文件 + README 一行），而 A 是产品定位决策（做完开源仓就没有可复算的四战线实例），
+不该在远端 CI 尚未落地（`FC-16`）、`registry`/`policies` 有并发写者的时候一次改完。
+
+- **B 已落地**：`NOTICE` Provenance 段（第 58–89 行）删掉「business module names … deliberately excluded」这句反向宣称，
+  改为「代号以治理示例形态保留；不含源码/配置/SQL/凭据/可寻址主机信息」，并写明 `check_privacy.py` 的 `RULES`
+  **不查业务模块名**，所以「扫描器绿 ≠ 发布许可」这句话进了 `NOTICE` 本体而不再只存在于本文档；
+  `README.md` 首段加「对外发布口径」引用块。当日复算：`git grep -l -iE "xinda|yiye|yudao|rosclaw|inspect_robot_ws|phpcode" | wc -l`
+  → **64**（入库文件总数 236；本文件 §1 第 6 行的 54/206 是定稿时点快照，同一形状、数字已涨，按记录层口径不抹平）。
+  判据「`NOTICE` 文案与实测自洽」成立 ⇒ §6 执行顺序第 9 行的 B 分支满足（该段行号会随本文增长，引用一律用「§6 第 9 行」而非行号）。
+- **A 未落地，且明确不许顺手做**：改名面按当日分工只有 **5 个机器读物**
+  （`registry.legion.yaml`、`policies/xinda-zy.yaml`、`policies/yiye-main.yaml`、`agentops/loop/legion-backlog.yaml`、
+  零星 2 处）+ **16 份记录层散文**；真名换占位符要同时补 `*.example`、改 `docs/README.md` 索引、
+  改 `README.md:5` 对 `docs/08` 的指向，并让 `legion_check`/`legion_preflight` 的 registry↔projects 比对继续成立。
+  A 落卡时须带上这三条硬约束：① 不得在 `legion-backlog.yaml`/`docs/04` 有并发写者时改（`FC-11` 单写者）；
+  ② 占位符化后 `bash scripts/all_gate.sh` 必须仍 `ALL_GATE_OK`，不许为过门放宽 `policies` 的红线语义；
+  ③ 移走记录层属对外发布面的删除，须人类逐份点名，不由 agent 推断哪些「大概可以不出仓」。
+- **两档都改不了的事实**：已发布历史里的名字永久在远端 `main`（`HC-24`），
+  本收口只修将来提交，不宣称消除既有暴露。
 
 ### B1-4 · `state/` 会话转录与本机产物的"入包"风险（不是入库风险）
 
@@ -712,6 +733,10 @@ grep -n "priority:" agentops/loop/backlog.example.yaml | head -4   # 100/80/70/6
 
 前置：B0-1、B0-2 已收口且 `bash scripts/all_gate.sh` → `ALL_GATE_OK`；B1-3 的脱敏裁定有人类书面批准。
 
+> 该前置的 B1-3 半边已于 2026-11-05 签署（`A+B，B 先行`，取证见 §1 B1-3 收口块）：判据是「grep 为空 **或** `NOTICE` 自洽」的析取式，
+> B 已让它成立，所以本前置不再等人。**但这不构成「可发布」的充分条件**——§6 的第 1–8 项与 §5 步骤 6 的历史发布面裁定（新 ADR `0008`）仍未收口；
+> 更根本的是 `HC-24`：在这条门有远端执行点（`FC-16`）之前，它靠的是签署与自觉，不是拦截。
+
 ```bash
 # ── 步骤 1：把工作钉死在一个 SHA（发布对象是 commit，不是工作树）──
 git status --porcelain                      # 必须为空；非空就回到 §1 B0-2，绝不带脏发布
@@ -790,7 +815,7 @@ python3 scripts/check_privacy.py /tmp/hermes-agent-0.1.0 --exclude '/tmp/agentop
 | 6 | `pyproject.toml`：补 `agentops`/`oagent` include 或改为"源码发行"声明 + `readme`/`license`/`license-files`/`urls` | `python3 -m build` 后在临时 venv `pip install` 并跑 `agentops-loop --check`，或 README 明确声明 | confirm（发布契约） |
 | 7 | `FC-11` cron 超售治理（模板互斥 + 间隔 ≥ `agent_timeout` + 跨链锁） | `grep -n "BOARD" scripts/agent_loop_tick.py` 已参数化；`python3 -m pytest tests/test_loop.py -q` 含锁占用用例 | confirm |
 | 8 | `FC-12` priority 口径裁定（文档 + 模板 + 双向用例） | `python3 -m pytest tests/test_plan.py tests/test_loop.py -q` | confirm（契约） |
-| 9 | B1-3 脱敏（选 A/B/C 之一）并同步 `NOTICE` | `git grep -l -iE "xinda\|yudao\|phpcode"` 为空，或 `NOTICE` 文案与实测自洽 | **human**（不可逆对外发布决定） |
+| 9 | B1-3 脱敏（选 A/B/C 之一）并同步 `NOTICE` —— **2026-11-05 人类裁定 `A+B，B 先行`：B 已落地（`NOTICE` 第 58–89 行 + `README.md` 首段），A 待另卡，约束见 §1 B1-3 收口块** | `git grep -l -iE "xinda\|yudao\|phpcode"` 为空（A 完成后），或 `NOTICE` 文案与实测自洽（**当前由 B 满足**） | **human**（不可逆对外发布决定，已签署） |
 | 10 | §5 发布流程步骤 1–5（不推送） | **两种分发口径分开判**：`git clone` 快照内 `all_gate.sh` → `ALL_GATE_OK`；`tar`/`zip` 解包快照只跑内容三判据（§5 步骤 4），**不许宣称"解包后门禁全绿"**（原因见第 11 行） | human 签署 |
 | 11 | 收口 `HC-15`：快照（无 `.git`）解包后 `agentops.memory.check` 必红 → 定"发行口径" | 复现：`tar --exclude=./.git --exclude=./state -cf - . \| tar -xf - -C /tmp/snap && cd /tmp/snap && python3 -m agentops.memory.check --file agentops/memory/lessons.example.yaml` → 现红 5 行 `commit=HEAD 但仓库没有提交历史`；裁定后要么该命令在快照下绿，要么 README/§5 明确"仅 `git clone` 分发，zip 只作离线归档" | **human**（改判据口径） |
 | 12 | 历史发布面裁定（§5 步骤 6 注）→ 新 ADR **`0008`**（`0007` 已被"运行现场不入库 + 加载器回退模板"占用，见 §1 B0-2 的 `?? docs/adr/0007-….md` 行） | 新 ADR 落 `docs/adr/` 并被 `docs/adr/README.md` 索引（`test_each_adr_is_listed_in_adr_index`） | **human** |

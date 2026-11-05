@@ -100,6 +100,57 @@ def test_codex_adapter_and_derive(tmp_path):
     assert out["tasks"][1]["status"] == "success"
 
 
+def test_codex_injected_context_and_terminal_signal(tmp_path):
+    """FC-23：注入块不是轮次边界、同一条提示只算一轮、task_complete 是终态。
+
+    修前这段夹具会切成 3 个任务（AGENTS.md 注入、environment_context 注入各占一轮），
+    其中 2 轮没有任何终态信号 → 判 interrupted → 计进失败分母。
+    """
+    f = tmp_path / "rollout-injected.jsonl"
+    rows = [
+        {"type": "session_meta", "timestamp": "2026-11-01T10:00:00Z",
+         "payload": {"id": "sess-inj", "cwd": "/srv/proj-y", "model": "kimi-k3.1-pro"}},
+        {"type": "response_item", "timestamp": "2026-11-01T10:00:01Z",
+         "payload": {"type": "message", "role": "user",
+                     "content": [{"type": "input_text",
+                                  "text": "# AGENTS.md instructions for /srv/proj-y"}]}},
+        {"type": "response_item", "timestamp": "2026-11-01T10:00:02Z",
+         "payload": {"type": "message", "role": "user",
+                     "content": [{"type": "input_text",
+                                  "text": "<environment_context> <cwd>/srv/proj-y</cwd> "
+                                          "</environment_context>"}]}},
+        {"type": "response_item", "timestamp": "2026-11-01T10:00:03Z",
+         "payload": {"type": "message", "role": "user",
+                     "content": [{"type": "input_text", "text": "把 FC-23 的适配器修好"}]}},
+        {"type": "event_msg", "timestamp": "2026-11-01T10:00:03Z",
+         "payload": {"type": "user_message", "message": "把 FC-23 的适配器修好"}},
+        {"type": "event_msg", "timestamp": "2026-11-01T10:00:09Z",
+         "payload": {"type": "token_count",
+                     "info": {"last_token_usage": {"input_tokens": 1200,
+                                                   "output_tokens": 80},
+                              "model_context_window": 64000}}},
+        {"type": "event_msg", "timestamp": "2026-11-01T10:00:10Z",
+         "payload": {"type": "item_completed",
+                     "item": {"type": "AgentMessage",
+                              "content": [{"type": "Text", "text": "已修好并通过用例"}]}}},
+        {"type": "event_msg", "timestamp": "2026-11-01T10:00:11Z",
+         "payload": {"type": "task_complete", "turn_id": "t1", "last_agent_message": None}},
+    ]
+    f.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+
+    out = derive(parse_codex(f)[0])
+    tasks = out["tasks"]
+    assert len(tasks) == 1, f"注入块与重复提示被当成了轮次：{len(tasks)} 轮"
+    assert tasks[0]["status"] == "success", tasks[0]["status_reason"]
+    assert tasks[0]["title"].startswith("把 FC-23")
+    # 终态信号要留档（_EVENT_KEEP_TYPES 认它），否则看板仍然无从质疑状态
+    assert any(e["type"] == "turn.finished" for e in out["events"])
+    # token_count 是用量的唯一来源；不产 model_calls 就等于「大模型调用分析」没有分母
+    assert len(out["model_calls"]) >= 1
+    assert out["model_calls"][0]["model"] == "kimi-k3.1-pro"
+    assert out["model_calls"][0]["input_tokens"] == 1200
+
+
 def test_qoder_adapter_prompts_only(tmp_path):
     f = tmp_path / "abc.jsonl"
     _qoder_fixture(f)

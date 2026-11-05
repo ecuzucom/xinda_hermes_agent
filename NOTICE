@@ -60,11 +60,30 @@ Provenance
 --------------------------------------------------------------------
 
 The orchestration and DDD/TDD methodology in docs/ was distilled from internal
-multi-agent engineering practice (2026). Private details — host paths, account
-names, internal service endpoints, business module names, and any project's
-source code — were deliberately excluded. There is no separate sanitising or
-packing step: the release gates themselves are
-`scripts/secret_scan.py` (also the first stage of `scripts/all_gate.sh`),
-`scripts/check_secrets.py` and `scripts/check_privacy.py`. Earlier revisions of
-this file named a packaging script that was never added to the repository; that
-documentation defect is tracked as lesson HC-11 in docs/03_*.md.
+multi-agent engineering practice (2026).
+
+What this repository does retain: the **codenames and directory names** of the
+internal divisions the methodology was exercised on (`xinda`, `yiye`, the
+`yudao`/ruoyi-vue-pro module line, `rosclaw`/`inspect_robot_ws`, `phpcode`).
+They appear as registry rows, policy path patterns, task-card evidence, and
+record-layer prose — i.e. as governance examples showing why a rule exists.
+Naming them is not a claim that anything else about them is published here.
+
+What this repository does not contain, and must never: their source code,
+configuration, SQL, credentials, or any addressable host information (host
+paths, account names, internal service endpoints, connection strings). The
+release gates that enforce the latter are `scripts/secret_scan.py` (also the
+first stage of `scripts/all_gate.sh`), `scripts/check_secrets.py` and
+`scripts/check_privacy.py`; there is no separate sanitising or packing step.
+Note that the scope of those gates is deliberately narrow — `check_privacy.py`
+checks account names, home/workspace paths, RFC1918 addresses, internal
+hostnames and datastore URIs, and does **not** check business module names. A
+green scanner is therefore not, on its own, a publishing approval.
+
+Documentation defects corrected here: an earlier revision of this file claimed
+business module names "were deliberately excluded" (contradicted by the
+division names above), and both this file and `.gitignore` once named a
+packaging script that was never added to the repository; that latter defect is
+tracked as lesson HC-11 in docs/03_*.md. The exclusion claim was corrected on
+2026-11-05 under release gate B1-3, by decision of the human owner of these
+divisions.

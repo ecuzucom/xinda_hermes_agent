@@ -591,3 +591,33 @@ tasks:
       - tests/
     depends_on: []
     priority: 91
+
+  - id: FC-23
+    objective: 修 codex 转录适配器的终态盲区——它把注入上下文当轮次边界、又丢掉 task_complete/item_completed/token_count 三类信号，于是 506/555 个 codex 任务被判成「本轮没有任何终态信号」的 interrupted 并进失败分母（全库失败率 38.9% 里 interrupted 占 44.1%，是唯一最大的桶，且其中 883 条连 error_type 都没有）
+    inputs:
+      - "复算命令：python3 -m hermes_board --db /tmp/probe.db ingest --cli codex,hermes,qoder-cn,opencode,qoder-plan --full --no-analyze → tool_calls=28354 而 model_calls=0、events=2（干净库重采仍是这个结果，故不是增量指纹陈旧，是派生链本身看不见）"
+      - "~/.codex/sessions/**/*.jsonl 全 170 个文件的 payload 形态盘点：event_msg 下 task_complete=48、item_completed=4139、token_count=1881，适配器一律不处理；agent_message 在该语料里出现 0 次"
+      - "role=user 的 input_text 里混着系统注入块（`# AGENTS.md instructions for …`、`<environment_context> …`），而 derive._turns_by_user 以 role==user 切轮，同一条真实用户消息又被 event_msg/user_message(110) 与 response_item/message role=user(479) 各记一次"
+      - hermes_board/adapters/codex.py:15 的 _ERROR_TYPES 与 :41-54 的 event_msg 分支、hermes_board/derive.py:133-138 的 _finished、:401 的 model_calls 发射条件
+    constraints:
+      - 不改 errors.TERMINAL_STATUSES / TERMINAL_SQL 与 kpi 的失败分母口径——「interrupted 是否该算失败」是另一张治理卡的范围（规范层唯一真源 docs/03-gate-rules.md），本卡只让观测变可见，不挪尺子
+      - 注入上下文与重复 user 事件不得直接丢弃：改判成非轮次角色（meta）留在事件里，保住「首条 user 之前的前导事件并入第一轮」这条既有行为
+      - 合成的 turn.finished 事件不要带 turn_id——derive._turns 见到任一 turn_id 就整体切到 _turns_by_id，会把 codex 全部无 id 事件挤进 pre 组，反而制造新的错切
+      - token_count 只在 info 非空时产 model_calls；缺失就留空，不为凑覆盖率伪造 usage 或 model 名（污染 endpoint_kind 与本地/云端分列）
+      - 不动 adapters/segments.py 与 oagent 显式九态通道（CLI 已判定的终态绝不被文本推断覆盖）
+    acceptance:
+      - "RED 用例：一段含 `# AGENTS.md instructions` 与 `<environment_context>` 注入块、同一条用户消息在 user_message 与 response_item 各出现一次、结尾带 task_complete 的 codex 夹具，当前产出 3 个任务且至少 2 个 status=interrupted/「本轮没有任何终态信号」；修好后同一夹具只产 1 个轮次且 status=success"
+      - "存在用例证明 task_complete 映射的终态事件被 events 落库（type=turn.finished 属于 _EVENT_KEEP_TYPES），且 token_count.info 存在时 model_calls≥1"
+      - "对 170 个真实 codex 文件复算：interrupted 计数较基线 506 下降，且 success 不减少（基线 49）；命令与前后数字写回本卡 evidence"
+      - "bash scripts/all_gate.sh → ALL_GATE_OK，tests/test_board.py::test_codex_adapter_and_derive 不回归"
+    evidence:
+      - "2026-11-05 探针：/tmp/probe.db 干净重采 codex 仍 interrupted=506 success=49；相邻重复 user 去重模拟只把 555→444、失败率 91.2%→89.0%，证明去重不足以免因，必须补终态信号"
+    risk_level: auto
+    owner: engineer
+    status: planned
+    approval: none
+    allowed_paths:
+      - hermes_board/adapters/
+      - tests/
+    depends_on: []
+    priority: 92
