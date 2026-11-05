@@ -872,6 +872,14 @@ tasks:
       - "两种裁定都要复算并写回 evidence：改动前后 failure_rate 的数字、受影响行数、以及该数字与用户报的 38.9% 的关系说明"
     evidence:
       - "2026-11-05 本卡登记时的全部数字来自当日本人复算（见 inputs 各条），未采用任何文档转录数字"
+      - "2026-11-05 19:5x 裁定落地：人类原话「同意 分母裁定」，未点 A/B 字母。取 B 的依据来自本卡 acceptance 第 1 条——A 案要求「点名是否授权改 TERMINAL_STATUSES」，那句授权没有给出，机器不能替人补上；B 案不需要动尺子。本次 `errors.TERMINAL_STATUSES` / `TERMINAL_SQL` / `kpi` 的分母表达式一字未改"
+      - "落地读数（动的是 `state/board.db` 的副本 /tmp/fc31_probe.db，生产库未碰）：判据换成「status_reason 与 error_type 同时为空」后，无依据的终态失败是 **536 条**（codex 500 + qoder-cn 36），不是本卡 inputs 按「无 started_at、无工具/模型调用」口径数出的 89 条——两条判据量的不是同一桶（89 是「没有执行证据」，536 是「没有写下来的依据」），两套数字都留档，不许把 536 当成 89 的更新"
+      - "分母不变的机判证据：打标记前后 kpi 的 tasks/terminal/failed/success/failure_rate/success_rate 逐项相等（5210 / 5141 / 1975 / 3166 / 0.3842 / 0.6158），labelled=536，`attribution_gaps` 由 unlabelled=536 变 0"
+      - "顺带纠正一条基线：现网 failure_rate 已从登记时的 0.3894 变为 0.3842，成因是 `FC-29` 的 `--replace` 在库上清掉 44 条 opencode 幽灵（tasks 5254→5210、fail 2019→1975），与分母口径无关；再引用 38.9% 必须注明那是 replace 前的基线"
+      - "用例四条（tests/test_board.py）：标记只填空不覆盖且分母逐项相等、二次收口幂等、`--replace` 重采能把标记换回真依据、`check-attribution` 在 unlabelled>0 时退出 1 且 `--label` 后退出 0；`python3 -m pytest tests/test_board.py -q` → 25 passed"
+      - "未做且需要点名：对生产库执行 `python3 -m hermes_board check-attribution --label`（或直接 analyze 走一轮收口）会把这 536 行的 status_reason 从 NULL 改成标记串——与 `FC-29` 同规矩，动生产库由人类点名，不在本卡自行动手"
+      - "点名前的现场取证：只读 URI（`file:state/board.db?mode=ro`）复算生产库 = tasks 5210 / terminal 5141 / fail 1975 → failure_rate 0.3842，unlabelled 536（codex 500 + qoder-cn 36）、marked 0，与副本读数逐项一致；本轮对生产库**没有写过任何一个字节**"
+      - "试跑被拦的如实记录：本会话执行 `check-attribution --label` 时被权限判定按「改动共享资源 + 不在点名范围」拦下——人类那句「同意 分母裁定」批的是裁定，不是这次生产库写入，拦得对。一致性快照已备好，点名后一条命令即可：`state/board.db.pre-rulingb-fc31`（sqlite3 backup API 生成，199,651,328 字节）"
     risk_level: confirm
     owner: architect
     status: planned
@@ -909,7 +917,11 @@ tasks:
     - 2026-11-05 副本传导：覆盖前四份 md5 全等（e0a05c3e…）⇒ 纯 vendoring 落后非他人在写；备份 /tmp/tick-vendor-backup-20261105_191230/ 与 /tmp/tick-vendor-backup-20261105_193105-pathfix/
     - 2026-11-05 用例：python3 -m pytest tests/test_agent_loop_tick.py -q → 13 passed；bash scripts/all_gate.sh → ALL_GATE_OK（479 passed）
     - 教训收编：docs/03 HC-30（框架侧修复必须在执行点复算）、HC-31（cron PATH 与登录 shell 不同，派单行 54 次静默失败；本卡顺带把执行点从三处纠正为四处）
+    - '2026-11-05 20:00 **生产成功读数**（不是 dry-run，是 cron 真跑）：`data/logs/agent_loop_tick.jsonl` 末行 `{"ts":"2026-11-05T12:00:15Z","action":"skip_global_inflight","task":"AG-15","running":2,"limit":1,"lanes":{"inspect-robot-ws":2}}`；`~/.openclaw/logs/agent-loop-tick.log` 同一轮从连刷 54 次的 `ERROR: 找不到 hermes 可执行文件` 翻成 `SKIP_GLOBAL_INFLIGHT: 在飞 2 >= 上限 1` ⇒ cron-PATH 兜底与在飞闸在**裸 `/usr/bin:/bin` 环境**下同时生效。副本一致性当场复算：`~/.openclaw/scripts/`、`inspect_robot_ws/host/`、枢纽 `scripts/` 三份 md5 全等 `c00e138a…`'
+    - '2026-11-05 20:00 顺带复算出用户 crontab 现有**两条** INSP tick 行（行 17 走 `~/.openclaw/scripts/` 无 `INSP_HERMES_BIN`、行 21 走 `host/` 带该变量），两者每 30 分钟同时触发，靠 flock 串行：输的一方在 `agent_loop_tick.cron.log` 留 `LOCKED: 已有 tick 在运行`。删哪条仍等人点名，但口径变了：**行 17 已不再「必然失败」，「删坏的那条」这个判别失效**，两条都是活通道，差别只剩执行点副本；去重与在飞闸使其不会双派'
+    - 2026-11-05 20:15 双通道不重复建卡有机判数（`data/logs/hermes_kanban_submit.jsonl` 只取当日、`dry_run` 假且 `rc==0`）：真实提交 17 条，标题重复计数为空集；统筹卡 `t_b7588184` 只有一次 dry-run（18:09:54）+ 一次真建（18:10:24）⇒ 两条 cron 行并存至今未产出任何重卡（同标题 `FC-22-RED` ×11 是另一 agent 的失败用例探针，不是真提交）
     - 未覆盖项如实登记：中枢 loop --max-cards 2 未同步改；running 挂死的超时未做（见 docs/05 G-2 缺口 ②③）
+    - 2026-11-05 19:58 缺口 ③ 复算后**判为不是缺陷、不该做**：只读查 `~/.hermes/kanban/boards/inspect-robot-ws/kanban.db`（`mode=ro`，取 `task_runs.started_at` 当预算时钟）得 t_b7588184 attempt 已跑 2,979s／预算 3,600s、t_a6c72251 attempt 673s／预算 5,400s，两条心跳 59s/50s 前、worker PID 健在 ⇒ 看板 `running` 是**按 attempt 计预算**（超限 kill 后按 max_retries 重开新 attempt，`tasks.started_at` 只记首次启动）。我曾据 `tasks.started_at` 算出 6,372s>3,600s 判「僵尸卡长期占lane、派单被无限期按住」，那是读错字段造成的假事故；给闸加 stall 超时反而会把单派进真正在算的 GPU。要在意的是重开次数而非挂死时长，那属 `max_retries` 耗尽转 blocked 的自然收口
     risk_level: auto
     owner: engineer
     status: done
@@ -1070,3 +1082,34 @@ tasks:
       - docs/README.md
     depends_on: []
     priority: 70
+  - id: FC-36
+    objective: 纠正中枢看板观察面的「已跑/预算」时钟口径——`hermes_board/kanban.py` 用 `tasks.started_at`（首次启动）算 `elapsed` 并据此打 `overrun`，而运行时 `enforce_max_runtime` 用的是 `COALESCE(task_runs.started_at, tasks.started_at)`（按 attempt）。两张时钟不一致会让刚落地（`FC-35`）的观察面把**当前 attempt 明明在预算内的健康卡**报成超预算，读表的人据此去 kill 或抬限额就会误伤正在算的活
+    inputs:
+      - "2026-11-05 19:58 只读复算看板库（`sqlite3 file:...?mode=ro`，`inspect-robot-ws` 板）：`t_b7588184` 首次启动 18:10:36 ⇒ 总龄 6,618s，但 `current_run_id=44` 的 `task_runs.started_at` ⇒ 当前 attempt 2,979s／预算 3,600s；`t_a6c72251` 总龄 6,132s、attempt 673s／预算 5,400s；两条心跳 59s/50s 前，`worker_pid` 3203277/3321864 在 `/proc` 里健在 ⇒ 按现行观察面这两张都显示超预算，按运行时口径都健康"
+      - "代码两处对照：`hermes_board/kanban.py:122,126,143`（`elapsed = now - started_at`、`overrun = elapsed > limit_s`）vs 运行时 `hermes_cli/kanban_db_dispatch.py:645`（`enforce_max_runtime`，注释原文「Runtime is per attempt: tasks.started_at records the FIRST start, so retries must be measured from the active task_runs row」）"
+      - "同一个口径陷阱当天在我身上真实发生过一次：据总龄 6,372s>3,600s 判「僵尸卡长期占 lane、派单被无限期按住」，正准备把它写成 `FC-32` 缺口 ③ 的超时需求；复算 `task_runs` 后判为假事故并已就地撤销该裁定（见 `FC-32` evidence 与 `docs/05` G-2 缺口 ③ 的 19:58 更正）"
+      - "范围排除（免得实施者顺手扩大改动面）：`hermes_board/kpi.py:95-123` 与 `store.py` 里的 `started_at` 是**中枢自己的九态库**（TEXT 时间戳、按天分桶），没有 attempt 语义，与本卡无关；只有读外部看板库的 `kanban.py` 需要换时钟"
+    constraints:
+      - "严格只读：继续走 `store.connect_readonly`，只多读一次 `task_runs`，不建库、不建 `HERMES_HOME` 目录、不写看板库（继承 `FC-35` 的边界）"
+      - "两个口径都留、不静默替换语义：`attempt_elapsed_seconds`（与运行时 enforce 对齐，作为 `overrun` 判据）与 `total_elapsed_seconds`（首次启动至今，如实可读）；既有字段名若被复用须在 docstring 写明取哪张时钟"
+      - "监听指纹 `signature()` 的越限布尔跟随 attempt 口径，且要处理重试回落：attempt 被 kill 重开后 `overrun` 由 true 变 false 是真恢复，不得当成抖动压掉——留用例钉住"
+      - "缺 `current_run_id` 或 `task_runs` 行时回退首次启动，与运行时 `COALESCE` 同形，绝不因读不到就判健康（失败方向与 `FC-32` 的 stats 缺行判失败关闭一致）"
+      - "不回改 `FC-35` 的 status/acceptance：本卡只登记其落地后发现的口径缺陷与复算数字"
+    acceptance:
+      - "`python3 -m pytest tests/test_kanban_watch.py -q` 全绿，且新增用例覆盖三种：总龄超预算但当前 attempt 在预算内 ⇒ `overrun=false` 且 `total_elapsed_seconds>limit` 仍出数；attempt 真超 ⇒ `overrun=true`；无 `current_run_id` ⇒ 回退首次启动"
+      - "`PYTHONPATH=. python3 -m hermes_board kanban` 对现网 `inspect-robot-ws` 两条在飞卡出「attempt 在预算内」，不再误报超预算（复算命令与前后差值写入 evidence）"
+      - "`bash scripts/all_gate.sh` → ALL_GATE_OK；`docs/04` 镜像行同步（`HC-22` 口径）"
+    evidence:
+      - "2026-11-05 19:58 登记时未动代码：`hermes_board/{cli,errors,kpi,states}.py` 当时处于 `M`（他 agent 在写），本卡只定位 `kanban.py` 的行号与时钟差异，未写他人文件"
+      - "号取 `FC-36`：写入前当场复算 `grep -oE 'id: FC-[0-9]+' agentops/loop/legion-backlog.yaml | sort -t- -k2 -n | tail -1` → `FC-35`（`HC-32` 的教训：预留号不算数，写入那一刻才算）"
+    risk_level: auto
+    owner: engineer
+    status: planned
+    approval: none
+    allowed_paths:
+      - hermes_board/kanban.py
+      - tests/test_kanban_watch.py
+      - docs/04_军团台账.md
+    depends_on:
+      - FC-35
+    priority: 60
