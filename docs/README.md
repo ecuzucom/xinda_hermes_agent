@@ -30,6 +30,9 @@
 `README.md`、`CONTRIBUTING.md`、`SECURITY.md`、`CHANGELOG.md`、`CODE_OF_CONDUCT.md`、
 `SUPPORT.md`、`GOVERNANCE.md`（清单以 `tests/test_doc_facts.py` 的 `_ROOT_COMMUNITY_MD`
 为准，复算 `python3 -c "import sys;sys.path.insert(0,'tests');import test_doc_facts as T;print(sorted(T._ROOT_COMMUNITY_MD))"`）。
+其中 `CONTRIBUTING.md` 与 `SECURITY.md` 已于 2026-11-05 落地（复算
+`python3 -m pytest tests/ -q -rs` → 不再出现 `SKIPPED ... CONTRIBUTING.md 尚未落地`）；
+其余四个仍是集合里的预留位，**不存在也不判红**——它们是放行名单，不是待办清单。
 放行**按文件名**而不是按目录：`docs/` 仍然是技术文档唯一的家，根层随便起个
 `ROADMAP.md` 照样判红。要新增门面文件就改那个集合，别把规则放宽成"根层 md 都行"——
 那样两层划分的边界就没了（理由见 [`adr/0005-doc-layering-single-source-for-rules.md`](adr/0005-doc-layering-single-source-for-rules.md) 的 2026-11-04 追加）。
@@ -55,6 +58,7 @@
 | 并发改造（治本 C）批不批？ | `09_治本C_lane并发改造卡.md` | 记录（**待批**，结论=暂缓） |
 | 真模型编辑真项目怎么落地（治本 D）？ | `10_治本D_真模型编辑真项目落地卡.md` | 记录（2026-11-05 入库） |
 | 本仓怎么开到「可开源」、发布前后哪些是 agent 无权自批的闸 | `11_开源就绪_Phase3.md` | 记录（BLOCKER 清单 + §5 发布流程 + §6 执行顺序） |
+| Phase 2 之后今天实测新增了什么、哪些前提被推翻 | `12_四战线勘察增量_Phase3_20261105.md` | 记录（xinda 版本控制真空 / yiye diff 噪声根因 / FC-13~18 来源） |
 | `oagent` + `hermes_board` 这次实现的设计口径 | [`superpowers/specs/2026-11-04-local-agent-cli-design.md`](superpowers/specs/2026-11-04-local-agent-cli-design.md) | 实现图纸（不属两层） |
 | 那张设计是怎么被逐任务落地的 | [`superpowers/plans/2026-11-04-local-agent-cli.md`](superpowers/plans/2026-11-04-local-agent-cli.md) | 实现计划（不属两层） |
 

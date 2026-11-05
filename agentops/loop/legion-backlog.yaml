@@ -19,7 +19,7 @@
 # 人读视图: docs/04_军团台账.md（改卡先改本文件，再同步视图）
 # ------------------------------------------------------------
 version: "1.0"
-updated: "2026-11-04"
+updated: "2026-11-05"
 scope: legion-framework-cards
 
 tasks:
@@ -195,3 +195,257 @@ tasks:
       - docs/adr/
     depends_on: []
     priority: 75
+
+  - id: FC-08
+    objective: "把「某战线的 cron tick 连续失败」变成军团可见的健康面——inspect-ws 自 2026-11-04 起每日 401，两次失败连跑，但 all_gate 五联与 legion_preflight 全绿，没人从门禁读数里看得出这条战线已经两天没推进"
+    inputs:
+      - "hermes cron doctor 的输出（本机实跑 2026-11-05：1 issue across 1 job）"
+      - "hermes cron incidents 的 auth 类 incident 14fa82_20fe2009edab（first seen 2026-11-04T10:18）"
+      - scripts/legion_preflight.py
+      - hermes_board/adapters/
+    constraints:
+      - 只读 hermes 状态文件，不得改写 cron 配置或代替人类轮换凭据
+      - 健康面只报「哪条链、第几次、什么类别」，不复述任何密钥形态字符串
+      - 阈值不静默放宽：failure_streak>=2 即报，不看是否已 ack
+    acceptance:
+      - "python3 scripts/legion_preflight.py 输出含 inspect-robot-ws 的 tick 失败读数（现况：该命令对此完全无感）"
+    evidence:
+      - "NOT_RUN（未开工；本卡由 2026-11-05 事故登记）"
+    risk_level: auto
+    owner: coordinator
+    status: planned
+    approval: none
+    allowed_paths:
+      - scripts/
+      - tests/
+      - docs/
+    depends_on: []
+    priority: 95
+
+  - id: FC-11
+    objective: 调度超售治理——kanban 链每 tick ≤1 卡与中枢链 loop --max-cards 2 互不知情，名义日派发 9 卡而编制配额是 ≤3 并行 + 单写者
+    inputs:
+      - docs/01_军团调度协议.md
+      - bin/loop-runner
+      - scripts/agent_loop_tick.py
+    constraints:
+      - 两条链的配额口径必须在同一处真源声明，不在散文里各写一份
+      - 派发间隔必须 >= agent_timeout，否则同卡双开
+      - 跨链锁必须可被 tests/ 复算，不许只靠"人记得错开时间"
+    acceptance:
+      - "python3 -m pytest tests/test_loop.py -q 含锁占用与间隔判据用例"
+    evidence:
+      - "NOT_RUN（docs/11 §4.1 第 5 行登记该缺口；bin/loop-runner 的 --interval-min 20 从未被读取这一点待就地复算）"
+      - "2026-11-05 现网实证：inspect-robot-ws 看板同刻 3 张 running coordinator 卡（t_c66b61b7 / t_b26f185c / t_64da9bad），叠加中枢链每轮 ≤2 卡，已超 ≤3 并行 + 单写者编制配额；复算 `hermes kanban --board inspect-robot-ws list | grep -c running`"
+    risk_level: confirm
+    owner: engineer
+    status: backlog
+    approval: none
+    allowed_paths:
+      - scripts/
+      - bin/
+      - hermes_dispatch/
+      - tests/
+      - docs/
+    depends_on: [FC-08]
+    priority: 90
+
+  - id: FC-12
+    objective: 裁定 priority 的方向口径——规范层字段表与 v2 模板注释写「越小越急」，而两侧 select_next 的排序键都是 -int(priority)（越大越先取），三条战线现网台账也按 100/95/90/85 递减排急迫度
+    inputs:
+      - docs/02-card-schema.md §1 字段表与 §4
+      - templates/backlog.example.yaml
+      - "agentops/loop/plan.py 与 agentops_hub/plan.py 的 candidates.sort 键"
+      - "三战线台账实读数：AG-15=100 / XD-01=100 / FC-08=95 等"
+    constraints:
+      - 不得为变绿改排序代码——那会把已入库上百张卡的取卡顺序静默反转
+      - 方向裁定必须同时落文档、模板、用例三处，只改一处等于没裁
+      - v1 侧 priority 仍可选、v2 侧仍必填，本卡只裁方向不裁必填性
+    acceptance:
+      - "python3 -m pytest tests/test_doc_facts.py::test_priority_direction_docs_templates_and_code_agree -q"
+    evidence:
+      - "docs/02-card-schema.md §4 改写 + templates/backlog.example.yaml 三张示例卡重排（9/5/7）+ 新增用例先 RED（越小越急 判红）后 GREEN"
+    risk_level: confirm
+    owner: architect
+    status: done
+    approval: none
+    allowed_paths:
+      - docs/
+      - templates/
+      - tests/
+      - agentops/loop/legion-backlog.yaml
+    depends_on: []
+    priority: 88
+
+  - id: FC-13
+    objective: xinda_zy 版本控制真空收口——该战线 6362 个 .java / 67 个 pom.xml 中 git 仅跟踪 1 个文件（git 根错位在 /tools），总案 §6 止损线要求的「回滚到卡前快照」在此物理不存在，DDD 重构无从安全起手
+    inputs:
+      - "复算：git -C <ws>/xinda_zy rev-parse --show-toplevel → /tools（不是项目目录）"
+      - "复算：git -C /tools ls-files workspace/xinda_zy | wc -l → 1"
+      - "复算：find <ws>/xinda_zy -name '*.java' | wc -l → 6362"
+      - registry.legion.yaml（xinda-zy 行 known_gaps 现只记「domain/aggregate 整目录未跟踪」，低估了实际覆盖面）
+    constraints:
+      - 禁止重写 /tools 仓历史、禁止 filter-branch、禁止 force push——那是他人 930 项在途改动的唯一记录
+      - 建仓拓扑（项目内 git init vs 迁到独立仓 vs worktree 快照）属不可逆决策，只出 ADR 裁定建议，由人批准
+      - 在底座落地前，任何 xinda 战线 engineer 卡一律不得进入 destructive 文件操作（删除/批量移动/回滚）
+      - 不得为了让 git status 变干净而 git clean——未跟踪 ≠ 垃圾，那 6362 个文件就是项目本体
+    acceptance:
+      - "docs/adr/ 新增一条已批准 ADR，写明 xinda 战线版本控制底座方案与回滚配方"
+      - "python3 scripts/legion_check.py → xinda-zy 行 known_gaps 不再声称「不可独立编译」而无回滚手段"
+      - "复算命令 git -C /tools ls-files workspace/xinda_zy | wc -l > 1（底座落地后）"
+    evidence:
+      - docs/12_勘察增量_Phase3_20261105.md §2（2026-11-05 实测三行复算输出）
+    risk_level: human
+    owner: coordinator
+    status: backlog
+    approval: pending（建仓拓扑需人类裁定，本卡只出方案）
+    allowed_paths:
+      - docs/
+      - registry.legion.yaml
+      - agentops/loop/legion-backlog.yaml
+    depends_on: []
+    priority: 100
+
+  - id: FC-14
+    objective: yiye-main diff 信号恢复纳入接入前置检查——11280 个脏条目里 10699 个是 core.fileMode 造成的 644→755 模式噪声，使 diff 型门禁与单写者并发规则整体失效
+    inputs:
+      - "本机已执行 git -C <ws>/yiye-main config core.fileMode false：脏条目 11280 → 290（112 M / 175 ?? / 3 D）"
+      - docs/07-adoption-guide.md
+      - scripts/legion_check.py
+    constraints:
+      - 只改本地 repo config，不改全局 git config，不动任何工作树内容
+      - 该配置是本机专属、不随 clone 传播，所以必须在 adoption-guide 里显式列为战线接入第一步，否则换台机器原地复发
+      - 剩余 115 个真实内容改动（+4927/-689）不得被本卡批量提交或还原，它们是他人 WIP
+      - 未跟踪的 .env 永不入库、永不读取内容
+    acceptance:
+      - "git -C <ws>/yiye-main config --get core.fileMode → false"
+      - "git -C <ws>/yiye-main status --porcelain | wc -l → < 300"
+      - "python3 -m pytest tests/test_legion.py -q 含 adoption 前置清单覆盖 fileMode 的断言（先 RED 后 GREEN）"
+    evidence:
+      - docs/12_勘察增量_Phase3_20261105.md §3
+    risk_level: auto
+    owner: engineer
+    status: planned
+    approval: none
+    allowed_paths:
+      - docs/
+      - scripts/
+      - tests/
+      - agentops/loop/legion-backlog.yaml
+    depends_on: []
+    priority: 92
+
+  - id: FC-15
+    objective: inspect_robot_ws 的 DDD 真源文档入库——doc/ddd-refactor-plan-2026-11.md 等 6 份方案文件仍是未跟踪状态，现网 10 个 agent worktree 从 HEAD 切出来时都拿不到自己要遵循的限界上下文地图
+    inputs:
+      - "复算：git -C <ws>/inspect_robot_ws status --porcelain | grep '?? doc/'"
+      - "复算：git -C <ws>/inspect_robot_ws worktree list | wc -l → 10"
+      - <ws>/inspect_robot_ws/doc/ddd-refactor-plan-2026-11.md（AG-15~18 的施工蓝图与上下文裁定）
+    constraints:
+      - 只提交文档，不与在途代码改动（ci/static.sh +29 行、host/hermes_config_check.py +210 行）混进同一提交
+      - 提交走项目自身 AGENTS.md 的 worktree + agent/* 分支 + ff-merge 规矩，不在主工作树直接 commit
+      - 不动安全面文件（safety_policy.yaml、safety_validator.cpp、fire_exec 联锁）
+    acceptance:
+      - "git -C <ws>/inspect_robot_ws ls-files doc/ | grep -c ddd-refactor-plan → ≥ 1"
+      - "bash ci/static.sh 仍 532+ passed / 1 skipped，不因文档提交变红"
+      - 新 worktree 内该方案文件可读（任取一个 agent/* 分支 worktree 验证）
+    evidence:
+      - docs/12_勘察增量_Phase3_20261105.md §4
+    risk_level: auto
+    owner: documenter
+    status: backlog
+    approval: none
+    allowed_paths:
+      - docs/
+      - agentops/loop/legion-backlog.yaml
+    depends_on: []
+    priority: 95
+
+  - id: FC-16
+    objective: 开源仓补远端 CI——all_gate.sh 五联门禁只在本地跑，无 .github/workflows 等任何远端强制；一个卖点就是「门禁机判」的框架自己没有 CI
+    inputs:
+      - scripts/all_gate.sh（secret_scan → pytest 425 → v1 evals → legion_check → legion_preflight）
+      - docs/11_开源就绪_Phase3.md
+    constraints:
+      - CI 不得比本地门禁更松，也不得引入需要凭据才能跑的步骤（否则 fork 一律红）
+      - secret_scan / check_privacy 必须是 push 前置而非事后
+      - 只新增 workflow 与文档，不改门禁逻辑本身
+    acceptance:
+      - 存在一个引用 all_gate.sh 的 CI workflow 文件
+      - "python3 -m pytest tests/ -q 在该 workflow 中被调用可复算"
+      - docs/11 的「无 CI」缺口行更新为已闭环并给复算路径
+    evidence:
+      - docs/12_勘察增量_Phase3_20261105.md §5
+    risk_level: auto
+    owner: engineer
+    status: backlog
+    approval: none
+    allowed_paths:
+      - .github/
+      - scripts/
+      - docs/
+      - agentops/loop/legion-backlog.yaml
+    depends_on: []
+    priority: 85
+
+  - id: FC-17
+    objective: 定义「会话 → 开源产物」脱敏发布通道——用户要求把本机 agent 会话沉淀为开源材料，但原始会话含明文密钥形态（2026-11-01 审计实证 36 行 / 24 会话），必须先立通道再喂料，禁止 raw transcript 入库
+    inputs:
+      - 会话体量实测：state/board.db 83MB（已 gitignore）、~/.openclaw/agents 324M、~/.qoder-cn 1.7G、~/.codex/sessions 46M
+      - agent-cli-audit REPORT.md D10（凭据进会话历史）与 P0-1
+      - hermes_board/sources.py（只读采集 + 预算上限 + 符号链接逃逸拒绝）
+      - tests/test_board.py:62（脱敏合成 fixture，带 secret-scan:allow 标注）
+    constraints:
+      - 只允许派生产物入库：KPI 聚合、错误归因分类、trend CSV、从失败蒸馏出的 evals 案例、lesson 候选
+      - 禁止对 state/ data/ *.sqlite *.jsonl 使用 git add -f；禁止把原始对话正文粘进任何文档
+      - 每个待发产物必须依次过 hermes_board 脱敏 → scripts/check_secrets.py → scripts/check_privacy.py 三关，任一红即止
+      - 蒸馏 evals 案例时脱敏为合成值，不保留真实主机名/内部项目名/用户名
+    acceptance:
+      - "python3 -m pytest tests/test_board.py -q 含 raw transcript 被拒的 deny 用例"
+      - "bash scripts/all_gate.sh → ALL_GATE_OK（脱敏用例入库后仍全绿）"
+      - agentops/evals/ 新增 ≥1 个 deny 案例断言「原始会话文件路径不得成为 allowed_paths」
+    evidence:
+      - docs/12_勘察增量_Phase3_20261105.md §1（体量四行）与 §6
+    risk_level: confirm
+    owner: architect
+    status: planned
+    approval: none
+    allowed_paths:
+      - hermes_board/
+      - agentops/evals/
+      - scripts/
+      - tests/
+      - docs/
+      - agentops/loop/legion-backlog.yaml
+    depends_on: []
+    priority: 96
+
+  - id: FC-18
+    objective: hermes-agent 自身纳入 division 编制（四战线 dogfooding）——用户把本仓列为第四个 agent 主导项目，但 registry.legion.yaml 只有 3 divisions 且 legion_check 硬编码断言 divisions=3，框架对自己没有台账与门禁真值行
+    inputs:
+      - registry.legion.yaml
+      - scripts/legion_check.py 与 scripts/legion_preflight.py 的 divisions 断言
+      - tests/test_legion.py
+      - docs/04-legion-roles.md
+    constraints:
+      - 改 divisions 计数必须同时改 registry、check、preflight、用例四处，漏一处即静默失真（HC-02 形状）
+      - 本战线 risk_policy 要写明：框架自改自审时 reviewer 不得与 engineer 同 profile
+      - 不引入新依赖，保持 stdlib-only
+    acceptance:
+      - "python3 scripts/legion_check.py → LEGION_OK divisions=4 drift=0"
+      - "python3 scripts/legion_preflight.py → PREFLIGHT_OK divisions=4"
+      - "python3 -m pytest tests/ -q 全绿且含 divisions 计数四方一致的新用例"
+    evidence:
+      - docs/12_勘察增量_Phase3_20261105.md §5
+    risk_level: confirm
+    owner: coordinator
+    status: backlog
+    approval: none
+    allowed_paths:
+      - registry.legion.yaml
+      - scripts/
+      - tests/
+      - docs/
+      - agentops/loop/legion-backlog.yaml
+    depends_on: []
+    priority: 88
