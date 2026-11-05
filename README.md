@@ -134,7 +134,14 @@ PYTHONPATH=. python3 -m hermes_board kpi                   # 终端打印核心�
 PYTHONPATH=. python3 -m hermes_board trend --days 14       # 失败趋势可视化（按天×错误类型）
 PYTHONPATH=. python3 -m hermes_board report                # 生成 Markdown/JSON 报告（含失败趋势图）
 PYTHONPATH=. python3 -m hermes_board serve                 # 本地只读 Web 看板 127.0.0.1:8788
+PYTHONPATH=. python3 -m hermes_board kanban                # 统筹卡分派与执行进度（读 hermes 看板库）
+PYTHONPATH=. python3 -m hermes_board kanban --watch 60     # 监听：进度指纹变化时才播报（Ctrl+C 退出）
 ```
+
+> `kanban` 读的是 **hermes kanban 自己的库与状态机**（todo/ready/running/blocked/done/archived），
+> 与上面九态口径分开统计、互不并入——并入会让失败率分母随排队长度漂移。它把分派归属如实标成
+> `time_window`：看板库里 `task_links` 为空、created 事件的 `creator_task_id` 为 null，统筹卡的父子分派
+> **没有结构化链接**，只能按「统筹卡开跑之后新建的卡」推断；`link_evidence` 当场给出这两个实测计数。
 
 本地小模型 agent（`oagent`，Ollama 推理；安装后同名 `oagent` 命令与 `python3 -m oagent` 等价）：
 

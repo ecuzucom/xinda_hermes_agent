@@ -1,0 +1,294 @@
+"""Hermes 看板（统筹卡分派与执行进度）的只读观察层。
+
+读的是 hermes kanban 自己的库与状态机（todo/ready/running/blocked/done/archived），
+**不并入** errors.TERMINAL_SQL 与 kpi 的九态口径：那是会话转录派生出来的另一套尺子，
+把两套混在一张表里，失败率分母会随看板排队长度漂移（FC-23 同条约束）。
+
+分派关系有一处必须如实的边界（2026-11-05 实测 inspect-robot-ws 板 27 张卡）：
+`task_links` 只有历史 2 行，created 事件的 `creator_task_id` 全为 null、`parents` 全空
+⇒ 统筹卡派发**没有结构化父子链**。所以「统筹卡派了哪些卡」只能按时间窗推断
+（统筹卡开跑之后新建的卡），输出里显式带 `attribution: time_window` 与
+`link_evidence`，不把它说成链接。
+
+一切操作只读：连接一律 `mode=ro`，SQLite 在 ro 下拒一切写；库不存在时不建库、
+不落地，如实返回 missing 事实。
+"""
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import time
+from pathlib import Path
+from typing import Any
+
+# 看板任务的状态全集取自 hermes 自身，本层只按字面统计，不重新归类
+ORCHESTRATOR_ASSIGNEE = "coordinator"
+_DEFAULT_STALL_MINUTES = 5
+
+
+def hermes_home() -> Path:
+    return Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
+
+
+def _rows(conn: sqlite3.Connection, sql: str, params: tuple = ()) -> list[dict]:
+    conn.row_factory = sqlite3.Row
+    return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+
+def _ts(value: Any) -> int | None:
+    """看板时间戳实测为 epoch 秒整数；异常形态（None/字符串/0）一律归 None。"""
+    if value is None:
+        return None
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return None
+    return n or None
+
+
+def _payload(row: dict) -> dict:
+    raw = row.get("payload")
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        return {"raw": str(raw)[:200]}
+    return data if isinstance(data, dict) else {"raw": str(data)[:200]}
+
+
+def discover_boards(home: Path | str | None = None) -> list[dict]:
+    """列出各战线的看板库。目录不存在 → 空列表（不建任何文件）。"""
+    root = Path(home) if home else hermes_home()
+    boards_dir = root / "kanban" / "boards"
+    out: list[dict] = []
+    if not boards_dir.is_dir():
+        return out
+    for entry in sorted(boards_dir.iterdir()):
+        db = entry / "kanban.db"
+        if not db.is_file():
+            continue
+        name, workdir = entry.name, ""
+        meta = entry / "board.json"
+        if meta.is_file():
+            try:
+                doc = json.loads(meta.read_text(encoding="utf-8"))
+            except (ValueError, OSError):
+                doc = {}
+            name = doc.get("name") or entry.name
+            workdir = doc.get("default_workdir") or ""
+        out.append({"slug": entry.name, "db": db, "name": name, "workdir": workdir})
+    return out
+
+
+def _status_counts(conn: sqlite3.Connection) -> dict:
+    return {r["status"]: r["n"] for r in _rows(
+        conn, "SELECT status, COUNT(*) n FROM tasks GROUP BY status ORDER BY status")}
+
+
+def _event_trail(conn: sqlite3.Connection, task_id: str, limit: int = 20) -> dict:
+    # 按 created_at 取最近，id 只作同刻的兜底：insert 序≠时间序，
+    # 用 insert 序会把「补记的旧事件」当成最新进度报出去。
+    rows = _rows(conn, "SELECT kind, payload, created_at FROM task_events "
+                       "WHERE task_id=? ORDER BY created_at DESC, id DESC LIMIT ?",
+                 (task_id, limit))
+    counts: dict[str, int] = {}
+    for r in rows:
+        counts[r["kind"]] = counts.get(r["kind"], 0) + 1
+    last = rows[0] if rows else None
+    return {"last_event": (last["kind"] if last else ""),
+            "last_event_at": (_ts(last["created_at"]) if last else None),
+            "event_counts": counts,
+            "_trail": rows}
+
+
+def _block_reason(trail: dict) -> str:
+    for ev in trail.get("_trail", []):
+        if ev["kind"] in ("blocked", "gave_up", "crashed", "timed_out"):
+            data = _payload(ev)
+            reason = data.get("reason") or data.get("error") or ""
+            if reason:
+                return f"{ev['kind']}: {str(reason)[:180]}"
+    return ""
+
+
+def _card(row: dict, trail: dict, now: int, stall_minutes: int) -> dict:
+    started = _ts(row.get("started_at"))
+    beat = _ts(row.get("last_heartbeat_at"))
+    limit_s = _ts(row.get("max_runtime_seconds"))
+    status = row["status"]
+    elapsed = (now - started) if (started and status == "running") else None
+    beat_age = (now - beat) if (beat and status == "running") else None
+    return {
+        "id": row["id"],
+        "title": (row.get("title") or "")[:120],
+        "assignee": row.get("assignee") or "",
+        "status": status,
+        "created_by": row.get("created_by") or "",
+        "created_at": _ts(row.get("created_at")),
+        "started_at": started,
+        "completed_at": _ts(row.get("completed_at")),
+        "elapsed_seconds": elapsed,
+        "heartbeat_age_seconds": beat_age,
+        "max_runtime_seconds": limit_s,
+        # 停滞判据两条独立：心跳没来 / 已跑超自己的预算
+        "stalled": bool(beat_age is not None and beat_age > stall_minutes * 60),
+        "overrun": bool(elapsed is not None and limit_s and elapsed > limit_s),
+        "consecutive_failures": row.get("consecutive_failures") or 0,
+        "block_kind": row.get("block_kind") or "",
+        "block_reason": _block_reason(trail) if status == "blocked" else "",
+        "run_id": row.get("current_run_id"),
+        "has_result": bool(row.get("result")),
+        "last_event": trail["last_event"],
+        "last_event_at": trail["last_event_at"],
+        "event_counts": trail["event_counts"],
+    }
+
+
+def _link_evidence(conn: sqlite3.Connection) -> dict:
+    links = _rows(conn, "SELECT COUNT(*) n FROM task_links")
+    attributed = _rows(
+        conn, "SELECT COUNT(*) n FROM task_events WHERE kind='created' "
+              "AND payload LIKE '%\"creator_task_id\": %' "
+              "AND payload NOT LIKE '%\"creator_task_id\": null%'")
+    return {"task_links": links[0]["n"] if links else 0,
+            "created_with_creator_task_id": attributed[0]["n"] if attributed else 0}
+
+
+def board_snapshot(board: dict, now: int | None = None,
+                   stall_minutes: int = _DEFAULT_STALL_MINUTES,
+                   hours: float = 0) -> dict:
+    """单张看板的只读快照：状态计数 + 统筹卡 + 其时间窗内的分派 + 执行中/受阻明细。"""
+    db = Path(board["db"])
+    now = int(now if now is not None else time.time())
+    out = {"slug": board["slug"], "name": board["name"], "workdir": board["workdir"],
+           "db": str(db), "now": now}
+    if not db.is_file():
+        out["error"] = "missing_db"
+        return out
+    conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    try:
+        out["status_counts"] = _status_counts(conn)
+        cutoff = int(now - hours * 3600) if hours > 0 else 0
+        cards = []
+        for row in _rows(conn, "SELECT * FROM tasks ORDER BY created_at"):
+            if cutoff and (_ts(row.get("created_at")) or 0) < cutoff:
+                continue
+            cards.append(_card(row, _event_trail(conn, row["id"]), now, stall_minutes))
+        orchestrators = [c for c in cards
+                         if c["assignee"] == ORCHESTRATOR_ASSIGNEE
+                         and c["status"] in ("running", "ready", "todo", "blocked")]
+        dispatches = []
+        for orch in orchestrators:
+            anchor = orch["started_at"] or orch["created_at"]
+            children = [c for c in cards
+                        if c["id"] != orch["id"] and anchor
+                        and (c["created_at"] or 0) >= anchor]
+            dispatches.append({
+                "orchestrator": orch,
+                "attribution": "time_window",
+                "window_from": anchor,
+                "cards": [{k: c[k] for k in
+                           ("id", "title", "assignee", "status", "elapsed_seconds",
+                            "heartbeat_age_seconds", "stalled", "overrun",
+                            "block_reason", "last_event")} for c in children],
+            })
+        out["cards_total"] = len(cards)
+        out["running"] = [c for c in cards if c["status"] == "running"]
+        out["blocked"] = [c for c in cards if c["status"] == "blocked"]
+        out["queued"] = [c for c in cards if c["status"] in ("ready", "todo")]
+        out["terminal_recent"] = [c for c in cards
+                                  if c["status"] in ("done", "archived")][-10:]
+        out["stalled"] = [c for c in cards if c["stalled"] or c["overrun"]]
+        out["dispatches"] = dispatches
+        out["link_evidence"] = _link_evidence(conn)
+    except sqlite3.Error as exc:
+        out["error"] = f"{type(exc).__name__}: {str(exc)[:160]}"
+    finally:
+        conn.close()
+    return out
+
+
+def snapshot_all(home: Path | str | None = None, now: int | None = None,
+                 stall_minutes: int = _DEFAULT_STALL_MINUTES,
+                 hours: float = 0, slug: str = "") -> list[dict]:
+    boards = discover_boards(home)
+    if slug:
+        boards = [b for b in boards if b["slug"] == slug]
+    return [board_snapshot(b, now=now, stall_minutes=stall_minutes, hours=hours)
+            for b in boards]
+
+
+def _line(c: dict) -> str:
+    extra = ""
+    if c["status"] == "running":
+        parts = []
+        if c["elapsed_seconds"] is not None:
+            parts.append(f"run={c['elapsed_seconds']}s")
+        if c["heartbeat_age_seconds"] is not None:
+            parts.append(f"心跳={c['heartbeat_age_seconds']}s前")
+        if c["stalled"]:
+            parts.append("⚠停滞")
+        if c["overrun"]:
+            parts.append("⚠超预算")
+        extra = " ".join(parts)
+    elif c["status"] == "blocked" and c["block_reason"]:
+        extra = c["block_reason"][:120]
+    return f"  {c['id']} {c['status']:<8} {c['assignee']:<11} {c['title'][:60]}" + \
+           (f"  [{extra}]" if extra else "")
+
+
+def render(snapshots: list[dict]) -> str:
+    if not snapshots:
+        return "KANBAN_NO_BOARDS: 没有可读的看板库（HERMES_HOME 指对了吗）"
+    lines: list[str] = []
+    for s in snapshots:
+        if s.get("error"):
+            lines.append(f"[{s['slug']}] 读不到：{s['error']}")
+            continue
+        lines.append(f"[{s['slug']}] {s['name']} 卡数={s['cards_total']} "
+                     f"状态={s['status_counts']}")
+        shown: set[str] = set()
+        for d in s["dispatches"]:
+            o = d["orchestrator"]
+            lines.append(f"  统筹卡 {o['id']}（{o['status']}，"
+                         f"分派归属={d['attribution']}）→ {len(d['cards'])} 张")
+            for c in d["cards"]:
+                lines.append(_line(c))
+                shown.add(c["id"])
+        # 窗外的受阻卡才是「谁在等放行」的完整答案；窗内的已经播报过，不重复刷
+        waiting = [c for c in s["blocked"] if c["id"] not in shown]
+        if waiting:
+            lines.append(f"  受阻待放行：{len(waiting)} 张")
+            for c in waiting:
+                lines.append(_line(c))
+        if s["stalled"]:
+            lines.append(f"  ⚠ 需人看：{len(s['stalled'])} 张停滞/超预算")
+            for c in s["stalled"]:
+                lines.append(_line(c))
+    return "\n".join(lines)
+
+
+def signature(snapshots: list[dict]) -> dict:
+    """监听用的变化指纹：每张卡只留「会变」的字段，指纹没变即进度没动。"""
+    sig = {}
+    for s in snapshots:
+        for key in ("running", "blocked", "queued", "stalled"):
+            for c in s.get(key, []):
+                sig[f"{s['slug']}:{c['id']}"] = (
+                    c["status"], c["elapsed_seconds"], c["heartbeat_age_seconds"],
+                    c["stalled"], c["overrun"], c["block_reason"], c["last_event"])
+    return sig
+
+
+def watch(interval: int, emit, should_stop=None) -> None:
+    """按 interval 秒轮询快照，只在指纹变化时调 emit（首次必发一次全量）。"""
+    prev: dict = {}
+    while not (should_stop and should_stop()):
+        snaps = snapshot_all()
+        sig = signature(snaps)
+        if sig != prev:
+            emit(render(snaps))
+            prev = sig
+        time.sleep(max(int(interval), 1))

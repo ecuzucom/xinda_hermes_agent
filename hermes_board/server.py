@@ -6,7 +6,9 @@
   会在库缺失时顺手建一个空库掩盖采集失败；
 - 响应全部来自看板库（已脱敏摘要，无原文），异常响应只回错误类型名，不泄露路径或 SQL；
 - 所有区块共用 Task 7 的 filters 口径（`/api/filters` 暴露可选项，`/api/summary`、
-  `/api/tasks`、`/api/anomalies` 消费同一套筛选键），杜绝「同一指标两处口径不一致」。
+  `/api/tasks`、`/api/anomalies` 消费同一套筛选键），杜绝「同一指标两处口径不一致」；
+- 例外一处：`/api/kanban` 不读中枢库，它按 `kanban` 模块的只读口径直读 hermes 看板库
+  （`mode=ro`，另一套状态机），因此不受上面那条 filters 口径约束。
 """
 from __future__ import annotations
 
@@ -16,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import errors, states
+from . import errors, kanban, states
 from .filters import clean_filters, task_rows
 from .kpi import daily_trend, kpi
 from .report import build_summary
@@ -347,6 +349,13 @@ def make_handler(db_path: Path):
             if path == "/api/trend":
                 self._send(200, _json(daily_trend(conn, int(qs.get("days", 14)), _filters(qs))),
                            "application/json")
+                return
+            if path == "/api/kanban":
+                # 统筹卡分派与执行进度：读 hermes 看板库，与中枢库无关
+                self._send(200, _json(kanban.snapshot_all(
+                    stall_minutes=max(int(qs.get("stall-minutes", 5)), 1),
+                    hours=max(float(qs.get("hours", 0)), 0),
+                    slug=qs.get("board", ""))), "application/json")
                 return
             self._send(404, _json({"error": "not found"}), "application/json")
 

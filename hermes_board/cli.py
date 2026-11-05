@@ -9,6 +9,7 @@
   report    生成 Markdown/JSON 报告
   export    导出表数据为 CSV
   serve     启动本地只读 Web 看板
+  kanban    统筹卡分派与执行进度（读 hermes 看板库，另一套状态机，只读/可监听）
 """
 from __future__ import annotations
 
@@ -83,6 +84,14 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("serve", help="本地只读 Web 看板")
     p.add_argument("--port", type=int, default=8788)
     p.add_argument("--host", default="127.0.0.1")
+    p = sub.add_parser("kanban", help="统筹卡分派与执行进度（读 hermes 看板库，只读）")
+    p.add_argument("--board", default="", help="只读这一张看板（slug），缺省全部")
+    p.add_argument("--hours", type=float, default=0, help="只看最近 N 小时新建的卡")
+    p.add_argument("--stall-minutes", type=int, default=5, dest="stall_minutes",
+                   help="运行中卡心跳超过 N 分钟判停滞（默认 5）")
+    p.add_argument("--json", action="store_true", help="输出结构化 JSON 而非文本")
+    p.add_argument("--watch", type=int, default=0, metavar="SEC",
+                   help="按 N 秒轮询，只在进度指纹变化时打印（Ctrl+C 退出）")
 
     args = ap.parse_args(argv)
 
@@ -90,6 +99,18 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "serve":
         from .server import serve
         serve(args.db, host=args.host, port=args.port)
+        return 0
+
+    # kanban 读的是 hermes 看板库（另一套库、另一套状态机），同样不许顺手建中枢库
+    if args.cmd == "kanban":
+        from . import kanban as kanban_mod
+        from .util import dumps as _dumps
+        if args.watch:
+            kanban_mod.watch(args.watch, lambda text: print(text, flush=True))
+            return 0
+        snaps = kanban_mod.snapshot_all(now=None, stall_minutes=args.stall_minutes,
+                                       hours=args.hours, slug=args.board)
+        print(_dumps(snaps) if args.json else kanban_mod.render(snaps))
         return 0
 
     conn = connect(args.db)
