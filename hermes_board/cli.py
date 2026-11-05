@@ -64,6 +64,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--since-days", type=int, default=0, help="只采最近 N 天修改的源")
     p.add_argument("--force", action="store_true", help="忽略增量指纹全量重采")
     p.add_argument("--full", action="store_true", help="忽略文件数上限")
+    p.add_argument("--replace", action="store_true",
+                   help="重采前先删掉该源上一轮的派生行（会写库：tasks/events/tool_calls/model_calls），"
+                        "用于适配器口径变更之后清掉幽灵任务")
     p.add_argument("--no-analyze", action="store_true", help="采集后不跑归因/经验")
     p = sub.add_parser("analyze", help="归因 + 经验提炼")
     p = sub.add_parser("kpi", help="打印核心指标")
@@ -122,6 +125,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "ingest":
         stats = run_ingest(conn, clis=_split_clis(args.cli) or None,
                            since_days=args.since_days, force=args.force, full=args.full,
+                           replace=args.replace,
                            log=lambda s: print(s, file=sys.stderr))
         if not args.no_analyze:
             stats.update(refresh(conn))

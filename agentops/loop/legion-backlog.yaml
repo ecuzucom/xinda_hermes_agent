@@ -626,6 +626,51 @@ tasks:
     depends_on: []
     priority: 92
 
+  - id: FC-24
+    objective: 修 OpenCode 适配器的观测错位——它只读 `~/.local/state/opencode/prompt-history.jsonl`（TUI 输入历史，实测每行只有 `{input,parts,mode}` 三个键，既没有旧注释里写的 `ts` 也没有 `model`），把 50 条提示词各切成一个任务并全部判成「本轮没有任何终态信号」的 interrupted 推进失败分母（生产库读数：1 个会话、50 个任务、error_type 全空、started_at 全空，失败率 100% 却无一条有证据）；而真正的会话库 `~/.local/share/opencode/opencode.db`（v2：`session_v2` 6 行 / `session_message` 14 行，`idle` 行带 `outcome` 与 `error`）从来没被读过。本卡让 opencode 的失败从「50 条无证据中断」变成「6 条有归因的真因」（2 条 401 凭据、4 条模型无路由），并顺手修掉 SQLite 源在 WAL 下的增量指纹盲区
+    inputs:
+      - "复算命令：python3 -m hermes_board --db /tmp/probe_oc2.db ingest --cli opencode --full → files=2 sessions=7 tasks=6 model_calls=2 events=8"
+      - "RED 基线（HEAD 版适配器跑真实两份源）：会话库 docs=1 tasks=0（当 JSONL 读，一行也解析不出来）；提示词历史 docs=1 tasks=50、status 全 interrupted、error_type 全空、50 条全无时间戳"
+      - "形态盘点：opencode.db 的 `session_v2` 有 model(JSON)/cost/tokens_*/time_created·updated·idle/idle_outcome/resume_attempts/version/directory/time_archived；`session_message` 的 type ∈ {user, assistant, idle}，assistant 带 time.completed/model/content/finish/error，idle 带 outcome/error；legacy `session`/`message`/`part`/`event` 均为 0 行（旧注释说的「会话已丢」只对 v2 之前成立）"
+      - "错误名枚举实测自 opencode v2.2.5 内嵌 JS：provider.{auth,rate-limit,quota,free-limit,chatgpt-limit,no-route,unsupported-operation,timeout,transport,invalid-request,invalid-output,content-filter,error,unknown} / permission.rejected / tool.{execution,input-incomplete,input-json,result-missing,unknown} / compaction.{failed,interrupted,unavailable}"
+      - "WAL 落后主库的实测：本机 `opencode.db` mtime 11:29 而 `opencode.db-wal` 11:44——新会话只写在 WAL 里，`sources.fingerprint_file` 只看主库 size/mtime/头 4KB，增量采集会把它判成没变化"
+      - hermes_board/sources.py:90-107 的 opencode 条目与 :200-232 的 discover/fingerprint、hermes_board/derive.py:169-200 的 _status_of 与 :418-421 的显式终态通道
+    constraints:
+      - 不改 errors.TERMINAL_STATUSES / TERMINAL_SQL 与 kpi 的失败分母口径（同 FC-23）。提示词历史不再建任务会真实减少 50 条无证据 interrupted，那是「源语义纠正」不是挪尺子；但生产库里的旧任务行没有墓碑机制、不会自己消失，必须在报告里写明「只有干净库或强制重采后才看得到新口径」，不许偷偷改历史行来凑数字
+      - 会话库严格只读：URI `file:...?mode=ro` + `PRAGMA query_only=ON`，拿不到只读句柄就跳过；不 checkpoint、不删 WAL、不创建 -shm
+      - 归因表放适配器侧、不改 hermes_board/errors.py：统筹卡 t_b7588184 的子任务 4 正在动同一份归因真源，本卡不抢；映射只允许指向 ERROR_KINDS 里已有的名字（用例断言），名字表判不出就回退文本规则，仍判不出就留空——宁可让看板显示「归因为空」，也不许把有错误信号的一轮猜成成功
+      - 成功路径没有真实语料（本机 6 个会话全在模型调用发出前断掉），夹具里的 idle outcome=ok 是合成形态：不许把「缺 idle 行」当成功，也不许为凑覆盖率伪造 model 名或 usage
+      - 不动其它适配器：qoder-plan / qoder-cn / hermes / claude 的零覆盖仍归 t_b7588184 子任务 1，本卡只登记 opencode 这一段（FC-24 号本就是该卡子任务 1 预留的号，见 FC-25 的避号说明）
+      - "以 `--cli opencode` 必须一次命中两个 store，否则按 CLI 名筛会只拿到「假任务那半边」；点名单个 store 也要仍然可用；未知 CLI 名维持返回空的旧行为"
+    acceptance:
+      - "RED→GREEN 用例：合成 opencode.db 的三个会话（provider.auth 401 / provider.no-route 的「Cannot initialize ollama/… 404」/ idle outcome=ok）分别判成 failed+auth_failed、failed+model_unavailable、success——其中无路由那条文本命中不了 errors 的任何规则，只有源里的错误名能归因；同一夹具下提示词历史只产 1 个 sessions 行、0 个任务，并含反向自检（把同样三行喂成 user 事件确实得到 3 个 interrupted）"
+      - "存在用例证明 `--cli opencode` 同时命中 prompt-history 与 opencode.db 两个 store，`--cli opencode-db` 仍能单独命中，未知 CLI 名返回空"
+      - "存在用例证明 WAL-only 写入会让指纹变化：第二次提交在 `wal_autocheckpoint=0` 下主库 size/mtime 不变而指纹必须不同（否则本卡的会话库永远不会被重采）"
+      - "真实语料复算：对本机 opencode.db 与 prompt-history.jsonl 出前后数字（任务数、状态分布、error_type、model_calls），命令与结果写回本卡 evidence"
+      - "bash scripts/all_gate.sh → ALL_GATE_OK；tests/test_board.py 既有用例不回归"
+    evidence:
+      - "RED 基线（用 git show HEAD 版适配器跑本机真实两份源）：会话库 docs=1 但 tasks=0（把 SQLite 当 JSONL 逐行读，一行也解析不出来）；提示词历史 docs=1 tasks=50，status 全为 interrupted、error_type 全空、50/50 没有 started_at。生产库 state/board.db 同日读数一致：sessions 只有 opencode:prompt-history 一行（prompts_only、message_count=50），tasks 50 条全 interrupted"
+      - "GREEN 复算：python3 -m hermes_board --db /tmp/probe_oc3.db ingest --cli opencode --full → files=2 sessions=7 tasks=6 model_calls=2 events=8；sessions 分组 = prompts_only 1 行 + sessions_v2 6 行；tasks 分组 = failed/auth_failed 2 + failed/model_unavailable 4；events 分组 = turn.finished 6 + model_request 2；kpi tasks=6 failure_rate=1.0，failure_top = model_unavailable 4 / auth_failed 2；issues 3 条全落 category=model"
+      - "范围如实：修后本机 opencode 失败率仍是 100%，但性质变了——6 条全是可处置的真因（2 条 401 死凭据：bailian/glm-5 与 alibaba-cn/kimi-k2.7-code；4 条模型无路由：github-copilot/gpt-5-mini、kimi/kimi-k2.7-code、minimax/MiniMax-M2.5、ollama/qwen3.5:9b-64k），而旧口径是 50 条无任何证据的「中断」。凭据与模型档位治理属统筹卡 t_b7588184 子任务 4，不在本卡 allowed_paths 内"
+      - "归因边界实测：provider.no-route 那条的文本「Cannot initialize ollama/qwen3.5:9b-64k: 404 Not Found - GET registry.npmjs.org/… - Not found」经 errors.classify_error 返回空串（ERROR_KINDS 无规则命中、status 字段也没有），只有源给的错误名能归到 model_unavailable；映射表留在适配器侧，用例 test_opencode_error_names_are_existing_kinds 断言取值必须是 ERROR_KINDS 已有名字"
+      - "WAL 盲区实测：本机 opencode.db 主文件 mtime 2026-11-05 11:29，而 opencode.db-wal 是 11:44（12MB）——新会话只写在 WAL 里；用例 test_sqlite_wal_moves_the_fingerprint 在 wal_autocheckpoint=0 下断言第二次提交主库 size/mtime 不变而指纹必须变化。同一条修复也顺带覆盖 hermes 的 state.db（同为 kind=sqlite 源）"
+      - "本卡只改观测，不改历史行：提示词历史不再建任务，但生产库 state/board.db 里那 50 条 interrupted 不会自己消失（本子系统无墓碑机制），要等强制重采才见效；该动作压在共享的 199MB 库上，尚未获用户授权"
+      - "用例：tests/test_board.py 新增 4 条（会话库终态+提示词历史不建任务+反向自检、错误名合法性、CLI group 覆盖两个 store、WAL 指纹），该文件 17 passed；扩范围 tests/test_board.py+test_derive_states.py+test_kpi_report_states.py+test_clone_bootstrap.py+test_oagent_board_e2e.py 共 80 passed"
+      - "优先级方向门第一次拦下本卡：depends_on=[FC-23] 时 priority=93，`tests/test_doc_facts.py::test_priority_direction_docs_templates_and_code_agree` 判「FC-24(93) 的前置 FC-23(92) 不比它更急」——该门的口径是被依赖卡必须严格更急（数字更大），故取 91（与 FC-22 同档，表示紧跟 FC-23 之后）"
+      - "门禁复算（两次，如实留过程）：第一次 bash scripts/all_gate.sh → ALL_GATE_FAIL，1 failed / 464 passed，唯一红是 `tests/test_scanners.py::test_this_repo_passes_its_own_gates[docs]`，定位 `python3 scripts/check_privacy.py docs` → docs/03_自我学习日志.md 命中 internal-hostname（别人未提交的 HC-27 行里写了一个 mDNS 形态的内部主机名，本卡不复述该名字，复述会让自己也撞同一条门），不在本卡 allowed_paths 内、也不由本卡替别人改记录层；随后别人把那行改掉，第二次复跑 → ALL_GATE_OK，465 passed / 0 failed，AGENT_EVAL_OK、LEGION_OK drift=0、PREFLIGHT_OK、四仓 BACKLOG_OK"
+      - "BACKLOG_OK tasks=25 status={'backlog':4,'done':7,'in_progress':3,'planned':11}；tests/test_clone_bootstrap.py 11 passed（含逐卡三字段镜像对账，FC-24 镜像行已在 docs/04 同步）"
+      - "【纠正本卡倒数第 5 条，2026-11-05 实测】那句「要等强制重采才见效」是未验证的推断，且是错的：`/tmp` 副本上 `ingest --cli opencode --full --force` 之后，50 条陈旧 interrupted 与 6 条新归因**并存为 56 条**——全仓 store.py 没有任何 delete 路径，upsert-only 的写法让「少产的任务」永远不会被覆盖。真实补救是 `FC-29` 的替换语义（`--replace`），副本实测 pruned=50、opencode 回到 6 条、逐 CLI 行数差仅 opencode -44 其余 +0。原行保留不抹平，因为它记录的正是「宣称与实现漂移」这次的成因（HC-02 同族）"
+    risk_level: auto
+    owner: engineer
+    status: done
+    approval: none
+    allowed_paths:
+      - hermes_board/adapters/
+      - hermes_board/sources.py
+      - tests/
+    depends_on: [FC-23]
+    priority: 91
+
   - id: FC-25
     objective: 执行发布门 B1-3 的 A 半边（分层出仓）——把仍写着内部战线真名的机器读物换成占位符并补 *.example，把记录层散文按人类逐份点名的范围移出开源发布面；B 半边（NOTICE 反向宣称）已于 2026-11-05 落地，本卡补另一半：让「开源仓含真实代号」这个刚被承认的事实变成结构性不再含
     inputs:
@@ -728,3 +773,110 @@ tasks:
       - tests/
     depends_on: []
     priority: 95
+
+  - id: FC-29
+    objective: 给采集加「替换语义」——本库写路径只有 upsert，适配器修正后少产的任务既不被覆盖也不消失，永久留在失败分母里，于是 FC-23/FC-24 这类观测修复在生产看板上一个数字都不变；本卡把「重采某源前先清掉该源上一轮的派生行」做成显式可选动作
+    inputs:
+      - "复算（/tmp 副本，非生产库）：cp state/board.db /tmp/fc24_reingest.db → ingest --cli opencode --full --force → opencode 任务 = 50 条陈旧 interrupted + 6 条新归因 = 56 条，证明强制重采不清行"
+      - "修后同口径：ingest --cli opencode --full --force --replace → pruned=50，opencode 回到 6 条（4 model_unavailable + 2 auth_failed）"
+      - "生产库未修基线（只读复算，TERMINAL_SQL 口径）：tasks=5254 terminal=5185 fail=2019 failure_rate=0.3894（与用户报的 38.9% 对上）；副本 replace 重采 opencode 后 tasks=5210 terminal=5141 fail=1975 → 0.3842"
+      - "波及面逐 CLI 核对：除 opencode -44 外，openclaw/qoder-segments/hermes/codex/qoder-cn/qoder-plan/oagent/claude 全为 +0；表级 sessions +6、events +8、model_calls +2，tool_calls/issues/runs +0"
+      - "幽灵行的归属只能经 sessions.source_ref 找回：tasks 表没有 source_ref 列，而 opencode 本次改的正是 key 口径（prompt-history 不再产任务），只按新 doc 的 session_key 清会漏掉「源里已不存在的会话」"
+      - "两种 source_ref 登记姿势都要认：转录适配器写 `路径` 或 `路径#…`（codex.py:156、qoder.py:41、hermes.py:110、opencode.py:160/282、anthropic.py:82、openclaw.py:99），segments 写 `cli:路径`（segments.py:534）"
+    constraints:
+      - 默认口径不变：replace 关闭时采集仍是纯 upsert。删行是破坏性动作，不许由一次普通重采或定时 tick 顺带触发，必须由调用方显式 --replace
+      - 只清「本轮真的从源里读到了」的会话：sessions.source_ref 前缀命中的 key ∪ 新 doc 的 key；源里查不到的会话一律不动——否则一次解析失败或被截断的 glob 就能抹掉历史
+      - 不清 runs/issues/lessons/sessions：run 是进程生命周期、issue 是跨会话模式、sessions 行由新 doc 覆盖，都不是「本轮少产几行」的回收对象
+      - LIKE 前缀必须转义路径里的下划线与百分号：不转义则 a_b.jsonl 会匹配到 axb.jsonl，删除动作打到别人的会话上，没有第二次机会
+      - 不改 errors.TERMINAL_STATUSES 与 kpi 分母口径（本卡只让行数与真相一致，不挪尺子）；不碰 adapters/*，各适配器修复仍归 t_b7588184 子任务 1
+      - 对生产 state/board.db 执行 --replace 属人类决定：本卡的代码与用例只在 /tmp 副本上验证过，未对 199MB 共享库下手；执行前需人类点名授权并先在副本跑一遍
+    acceptance:
+      - "RED→GREEN 用例：先种 5 条旧口径幽灵任务（两类形状：key 仍在但不再产任务、连 key 都没了），replace=True 重采后断言幽灵计数==0 且 stats['pruned']==5，同时新口径任务数与 stats['tasks'] 相等"
+      - "同夹具 replace 缺省（False）再跑：断言 pruned==0 且 5 条幽灵仍在，证明默认路径没有新增破坏性"
+      - "用例钉住转义：sessions 里放 /p/a_b.jsonl 与 /p/axb.jsonl 两条，_keys_of_source 对 a_b.jsonl 只返回 keep"
+      - "python3 -m pytest tests/test_board.py -q 全绿；bash scripts/all_gate.sh → ALL_GATE_OK"
+      - "副本实测数字（前后逐 CLI 行数差与 failure_rate）写回本卡 evidence，并体现在 docs/04 镜像行里"
+    evidence:
+      - "2026-11-05 用例：python3 -m pytest tests/test_board.py -q → 21 passed（新增 4 条：replace 清幽灵、缺省不删行、LIKE 转义、两种 source_ref 登记姿势都清得到——最后这条是补测的：docstring 里写了 `cli:路径` 也认，先写着没验过就算 HC-29 的复发）"
+      - "2026-11-05 副本实测（两份副本，各跑一次，数字按副本说清）：A=/tmp/fc24_reingest.db 先跑 `--force --full`（无 replace）→ opencode 任务 50 陈旧 + 6 新归因 = 56 条并存（这就是 RED）；B=/tmp/fc28_replace.db 从生产库原样复制后跑 `--force --full --replace` → pruned=50、opencode 任务 50→6"
+      - "号取 FC-29 而避开 FC-28：docs/03 的 HC-27 明文把 FC-28 预留给 scripts/config_surface_audit.py（单写者规矩下不抢别人点过的号）"
+      - "2026-11-05 只读复算：生产基线 failure_rate 0.3894（=用户报的 38.9%），副本 opencode replace 后 0.3842（-0.52pp，opencode 只占 2019 条失败里的 50 条，故幅度小，如实记录）"
+    risk_level: auto
+    owner: engineer
+    status: done
+    approval: none
+    allowed_paths:
+      - hermes_board/store.py
+      - hermes_board/ingest.py
+      - hermes_board/cli.py
+      - tests/
+    depends_on: [FC-24]
+    priority: 90
+
+  - id: FC-30
+    objective: 接上 Qoder-CN 真正的转录存储（`~/.qoder-cn/projects/<slug>/<uuid>.jsonl`）并修 cache 源的连接键——现在看板里的 qoder-cn 是从 `cache/projects/**/conversation-history` 建的，它产 0 条 model_calls、0 条事件、session_id 为空，与同厂事件流源 `qoder-segments` 之间没有任何连接键，于是 22 条「无执行证据的 interrupted」永远只能挂着「本轮没有任何终态信号」
+    inputs:
+      - "在产库口径（只读复算 state/board.db）：cli='qoder-cn' → sessions 29 / tasks 219 / model_calls 0 / events 0；interrupted 39，其中 22 条 started_at 空 + tool_count=0 + model_count=0 + error_type 与 error_detail 全空"
+      - "FC-29 的 --replace 在副本上实测：cp state/board.db /tmp/fc29_qoder.db → ingest --cli qoder-cn --full --force --replace --no-analyze → pruned=219、tasks=221，39→40 条 interrupted 的 status_reason 从 36 条 NULL 变成全部带「本轮没有任何终态信号」，但无执行证据的仍是 22 条——证明清理只解决陈旧，判定素材缺失是本卡的范围"
+      - "连接键缺口实测：cache 源 session_key 是 `qoder-cn:<8位hex>`、sessions.session_id 为空；29 个 key 拿去与 ~/.qoder-cn/projects/**/*.jsonl 的完整 uuid 做前缀匹配 → 命中 0 个（我先假设「cache 的 8 位是 uuid 截断」，探针把它否掉了，别按这个假设写代码）"
+      - "未接存储的体量与重合度：~/.qoder-cn/projects/*/*.jsonl 113 个文件，其 session uuid 与 ~/.qoder-cn/logs/sessions/*/*/segments 的会话目录名 113/113 重合、0 个只存在于转录侧；segments 源在库里已有 11383 model_calls / 51761 events，是唯一带终态与用量的 Qoder-CN 通道"
+      - "字段盘点（最近 40 个转录文件、43622 行，只取键名与计数）：type 分布 active-leaf 16455 / assistant 16016 / user 7822 / attachment 1576 / file-history-snapshot 552 / runtime-config 305 / workspace-directories 268 / ai-title 252 / last-prompt 228 / system 109 / worktree-state 39；顶层键 sessionId 43070、timestamp 42283、uuid+parentUuid+isSidechain+cwd+userType+entrypoint+version+gitBranch 各 25523、message 23838、promptId 7692、toolUseResult 7452、requestTokenAnchor 15991"
+      - "可判终态与用量的字段：message.usage 1832 行（input_tokens/output_tokens/cache_read_input_tokens/cache_creation_input_tokens/credits/billable/context_usage_ratio/request_id/iterations）、message.model 16018、stop_reason 分布 tool_use 6659 / end_turn 187 / stop_sequence 14、toolUseResult.isError 146、type=system 且 subtype=compact_boundary 带 compactUsage+modelRequestIds"
+      - "待答问题（不许当结论写进代码注释）：cache 源与转录源是否覆盖同一批对话——若同源就是双份建任务，若不同源则 cache 那半边要按 FC-24 的 prompts_only 处理。判定方式：取同一 session 的两个存储逐条对账后再决定，对账结果写进本卡 evidence"
+    constraints:
+      - 不改 errors.TERMINAL_STATUSES 与 kpi 分母口径；「无证据的 interrupted 该不该算失败」是 `FC-31` 的人类裁定范围，本卡只补判定素材
+      - 不许直接删掉 cache 源：要么改判 prompts_only 不建任务（照 `FC-24` 对 prompt-history 的处理与理由写法），要么把 key 换成能与 segments 连接的 sessionId；两条路都必须有用例证明「不再凭空造失败」
+      - 转录正文入库前必须过 safe_text（脱敏+抹路径+截断）：这些文件里有完整工具输出与本机路径，是本子系统第一次把 Qoder-CN 全文读进库
+      - usage 里的 request_id/credits 只准留计数与派生值，原值入库前先判敏感性（同 `docs/03-gate-rules.md` 的凭据面口径）；inference_geo/speed 这类无观测价值的字段不入库
+      - 不动 adapters/segments.py 的显式九态通道（`FC-23`/`FC-24` 同条约束）：CLI 已判定的终态不被文本推断覆盖
+      - 错误名→归因的映射留在适配器侧，不改 errors.py（归因单源压在统筹卡 `t_b7588184` 子任务 4）；对生产 199MB 库执行 --replace 仍需人类点名
+      - "`--cli qoder-cn` 必须同时覆盖 cache 与转录两个 store（照 `FC-24` 的 SOURCES group 做法），且按存储名直筛仍要单独可用"
+    acceptance:
+      - "RED 用例：一段含 stop_reason=end_turn、message.usage、且中途有一条 toolUseResult.isError 的转录夹具，走现状产出 interrupted 且 model_calls=0；修后同一夹具产出 success、model_calls>=1、该工具错误归因到既有 kind（不新增 kind）"
+      - "存在用例证明 compact_boundary 行进入压缩计数（sessions.compression_count），且 promptId 存在时按 promptId 切轮、缺失时才退回按 user 切轮——切轮口径变化必须有对照断言"
+      - "对账用例：同一 session uuid 的转录任务行与 qoder-segments 会话行能按 session_id 连接（project/session_id 一致），杜绝『两个源各说各话』"
+      - "副本复算：cli='qoder-cn' 的无执行证据 interrupted 较基线 22 下降，且 success 不减少（基线见本卡 inputs 的 219/39 那组数），命令与前后数字写回 evidence"
+      - "bash scripts/all_gate.sh → ALL_GATE_OK；tests/test_board.py 不回归"
+    evidence:
+      - "本卡 inputs 的每组数字都是 2026-11-05 日本人跑出来的（只读查 state/board.db、cp 到 /tmp 副本跑 --replace、以及 ~/.qoder-cn/projects 最近 40 个文件的键名计数），不是从文档转录来的；其中「cache 的 8 位 key 是 uuid 截断」这个我先入为主的假设被探针否掉（0/29 命中），故写进 inputs 当反面约束"
+      - "登记时未动代码：本卡是 FC-29 落地后顺手测出来的下一个盲区，夹具与用例尚未编写，执行者按 acceptance 补"
+    risk_level: auto
+    owner: engineer
+    status: planned
+    approval: none
+    allowed_paths:
+      - hermes_board/adapters/
+      - hermes_board/sources.py
+      - tests/
+    depends_on: [FC-29]
+    priority: 89
+
+  - id: FC-31
+    objective: 人类裁定「无执行证据的 interrupted 该不该进失败分母」——本卡不自改口径，只把这条待批决定所需的数字、影响面与两种改法的后果算清并登记为待批卡：现网 5185 条终态里有 89 条既没开始时间、也没有任何工具/模型调用与错误归因，它们和真失败混在同一个分母里
+    inputs:
+      - "在产库只读复算（state/board.db，口径 errors.TERMINAL_SQL）：tasks=5254 terminal=5185 fail=2019 → failure_rate=0.3894（与用户报的 38.9% 一致）"
+      - "无执行证据的 interrupted 定义：status='interrupted' 且 started_at 为空 且 tool_count=0 且 model_count=0 且 error_type 与 error_detail 全空 → 共 89 条，占失败 4.4%；按 cli 分：opencode 50（`FC-24` 已在副本上清掉）、qoder-cn 22（`FC-30` 的范围）、qoder-plan 16、claude 1"
+      - "把这 89 条移出分母的算术结果（不是裁定）：fail 2019→1930、terminal 5185→5096 → failure_rate 0.3787，即 -1.07pp；幅度小是因为它们只占失败的一小桶，最大桶仍是 codex 的 504 条（`FC-23` 已把该批从 506 降到 107）"
+      - "另一面：origin='plan' 的 interrupted 共 52 条，其中 16 条由 `states.reconcile_stale_plan` 从 queued 改判，status_reason 自己写着「改判 abandoned」——即一张从未被领取的排队卡被计成一次执行失败"
+      - "现有判据位置（改动面）：hermes_board/errors.py 的 TERMINAL_STATUSES / TERMINAL_SQL、hermes_board/kpi.py:24-38 的分母、hermes_board/states.py:167-197 的排队卡收口规则、tests/test_store_schema.py 与 tests/test_kpi_report_states.py::test_quota_and_interrupted_count_as_failures"
+    constraints:
+      - 本卡 risk_level=confirm：agent 不得自行新增 `cancelled`/`abandoned` 状态，也不得自行把它们移出 TERMINAL_STATUSES——九态与分母是规范层唯一真源 docs/03-gate-rules.md 的口径，改它=改尺子
+      - 不许用「把 status_reason 写好」冒充已解决：可见性归 `FC-29`/`FC-30`，本卡只回答「算不算失败」
+      - 若裁定为移出分母，必须同时给出「那这批工作在哪可见」的落点（如单独一类未执行工作计数），否则失败率下降会被读成改善，而实际只是把数据挪出统计口径
+      - 若裁定为保留计入，必须给每条补上可核对的依据（源里的哪个信号支撑它被判失败），不许留 NULL status_reason（`FC-29` 副本实测：未带 --replace 的重采前该库有 36 条 status_reason 为 NULL 的终态行）
+    acceptance:
+      - "人类在本卡 approval 字段写下裁定（A=移出分母并新增未执行工作可见性 / B=保留计入但逐条补依据），并点名是否授权改 TERMINAL_STATUSES"
+      - "裁定 A：用例钉住新状态的九态归属与非分母性，且 docs/03-gate-rules.md 同步改写口径；裁定 B：用例钉住『每个 interrupted 必有非空 status_reason 与源信号引用』这条机判门"
+      - "两种裁定都要复算并写回 evidence：改动前后 failure_rate 的数字、受影响行数、以及该数字与用户报的 38.9% 的关系说明"
+    evidence:
+      - "2026-11-05 本卡登记时的全部数字来自当日本人复算（见 inputs 各条），未采用任何文档转录数字"
+    risk_level: confirm
+    owner: architect
+    status: planned
+    approval: pending_human
+    allowed_paths:
+      - hermes_board/
+      - tests/
+      - docs/
+    depends_on: [FC-30]
+    priority: 88

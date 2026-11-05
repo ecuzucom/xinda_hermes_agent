@@ -611,6 +611,29 @@ def upsert(conn: sqlite3.Connection, table: str, row: dict) -> int:
     return 1
 
 
+# 重采时按会话清旧行的表：都以 session_key 归属，且行内容完全由该会话的源决定。
+# runs/issues/lessons/sessions 不在列——run 是进程生命周期、issue 是跨会话模式、
+# sessions 行本身会被新 doc 覆盖，都不是「本轮少产了几行」需要回收的对象。
+_PRUNE_TABLES = ("tasks", "events", "tool_calls", "model_calls")
+
+
+def prune_session(conn: sqlite3.Connection, session_key: str) -> int:
+    """删掉某个会话的派生行，返回删除总数；供重采前腾位置。
+
+    本库的写入路径只有 upsert：适配器修正后，同一个 session_key 若少产或不产
+    任务，旧行既不会被覆盖也不会消失，会继续留在失败分母里——修了适配器却看不到
+    指标变化，就是这个原因。因此重采必须显式选择替换语义，而不是默认幂等追加。
+
+    只在「本轮真的从源里读到了这个会话」时调用；源里查不到的会话一律不动，
+    否则一次解析失败（或一个被截断的 glob）就能抹掉历史。
+    """
+    total = 0
+    for table in _PRUNE_TABLES:
+        cur = conn.execute(f"delete from {table} where session_key=?", (session_key,))
+        total += max(cur.rowcount, 0)
+    return total
+
+
 def mark_ingested(conn: sqlite3.Connection, source_ref: str, cli: str,
                   fingerprint: str, records: int) -> None:
     conn.execute(

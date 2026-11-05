@@ -6,6 +6,8 @@
   因为一张任务卡不是一个会话，硬套 SessionDoc 会让会话列表被规划态污染。
 
 增量口径：以 `SourceFile.fingerprint`（大小+mtime+头4KB）判重，未变化的源跳过。
+替换口径：`replace=True` 时，重采某源前先清掉它上一轮的派生行——本库写路径只有
+upsert，适配器修正后「少产的任务」不会自己消失，会永远留在失败分母里。
 安全口径：全过程对源只读；入库文本一律经过 safe_text（脱敏+抹路径+截断）。
 """
 from __future__ import annotations
@@ -15,8 +17,8 @@ from typing import Callable
 from . import sources
 from .adapters import PARSERS, TASK_PARSERS
 from .derive import derive
-from .store import (already_ingested, fetch_one, init_db, mark_ingested, upsert,
-                    upsert_event, upsert_model_call, upsert_session, upsert_task,
+from .store import (already_ingested, fetch_one, init_db, mark_ingested, prune_session,
+                    upsert, upsert_event, upsert_model_call, upsert_session, upsert_task,
                     upsert_tool_call)
 from .util import now_iso, parse_ts, safe_text
 
@@ -58,12 +60,41 @@ def _session_row(conn, doc, stamp: str) -> dict:
     return row
 
 
+def _like_prefix(value: str) -> str:
+    """转成 LIKE 前缀模式：路径里的 `_`/`%` 是字面量，不是通配符。
+
+    不转义就会让 `a_b.jsonl` 也匹配到 `axb.jsonl`，多清一个会话的行——清理是
+    写操作，宁可漏匹配（由新 doc 的 key 兜住）也不能多删。
+    """
+    esc = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return esc + "%"
+
+
+def _keys_of_source(conn, sf) -> list[str]:
+    """库里当前归属于该源文件的 session_key（按 sessions.source_ref 前缀）。
+
+    sessions 行永不删除，所以「任务还在、会话已不在本轮产出里」的幽灵行也能经
+    这一路被找回并清掉；只按新 doc 的 key 清是不行的——适配器换 key 口径时
+    （opencode 就是：prompt-history 不再产任务）旧 key 与新一轮的 key 并不相连。
+
+    两种登记姿势都要认：转录适配器写 `路径` 或 `路径#…`，segments 写 `cli:路径`。
+    """
+    patterns = (_like_prefix(str(sf.path)), _like_prefix(sf.ref))
+    q = ("select session_key from sessions where "
+         "source_ref like ? escape '\\' or source_ref like ? escape '\\'")
+    rows = conn.execute(q, patterns).fetchall()
+    return [str(r[0]) for r in rows if r[0]]
+
+
 def run_ingest(conn, clis: list[str] | None = None, since_days: int = 0,
-               force: bool = False, full: bool = False,
+               force: bool = False, full: bool = False, replace: bool = False,
                log: Callable[[str], None] | None = None) -> dict:
     """执行一轮采集，返回统计摘要。
 
     force: 忽略增量指纹全量重采；full: 忽略文件数上限（谨慎，可能很慢）。
+    replace: 重采某源前先按源清掉它上一轮的派生行（删除写入）。默认关——
+        写路径只有 upsert，适配器修正后少产的任务不会自己消失，会继续进失败
+        分母；但清行是对库的破坏性动作，必须由调用方点名，不给「顺手重采」留门。
     """
     say = log or (lambda _s: None)
     init_db(conn)
@@ -74,7 +105,8 @@ def run_ingest(conn, clis: list[str] | None = None, since_days: int = 0,
         f"(oversized={budget['oversized']})")
 
     stats = {"files": 0, "skipped": 0, "sessions": 0, "tasks": 0, "plan_tasks": 0,
-             "tool_calls": 0, "model_calls": 0, "events": 0, "runs": 0, "parse_errors": 0}
+             "tool_calls": 0, "model_calls": 0, "events": 0, "runs": 0, "parse_errors": 0,
+             "pruned": 0}
     stamp = now_iso()
     for sf in files:
         if not force and already_ingested(conn, sf.ref, sf.fingerprint):
@@ -90,6 +122,10 @@ def run_ingest(conn, clis: list[str] | None = None, since_days: int = 0,
                 stats["parse_errors"] += 1
                 say(f"parse_fail: {sf.ref} -> {type(exc).__name__}: {safe_text(exc, 120)}")
                 continue
+            if replace:
+                for key in set(_keys_of_source(conn, sf)) | {
+                        str(r.get("session_key") or "") for r in rows if r.get("session_key")}:
+                    stats["pruned"] += prune_session(conn, key)
             for trow in rows:
                 stats["plan_tasks"] += upsert(conn, "tasks", trow)
             mark_ingested(conn, sf.ref, sf.cli, sf.fingerprint, len(rows))
@@ -106,6 +142,9 @@ def run_ingest(conn, clis: list[str] | None = None, since_days: int = 0,
             stats["parse_errors"] += 1
             say(f"parse_fail: {sf.ref} -> {type(exc).__name__}: {safe_text(exc, 120)}")
             continue
+        if replace:
+            for key in set(_keys_of_source(conn, sf)) | {d.session_key for d in docs}:
+                stats["pruned"] += prune_session(conn, key)
         for doc in docs:
             doc.archived = doc.archived or sf.archived
             upsert_session(conn, _session_row(conn, doc, stamp))

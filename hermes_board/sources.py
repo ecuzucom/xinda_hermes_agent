@@ -25,7 +25,8 @@ DAY = 86400
 ARCHIVED_MARKERS = (".jsonl.deleted.", ".jsonl.reset.", ".deleted.", ".reset.",
                     ".bak", ".archive", ".jsonl.archived.")
 
-# kind: jsonl | json | sqlite；shape: 交给 adapters 里的哪个解析器
+# kind: jsonl | json | sqlite；shape: 交给 adapters 里的哪个解析器；
+# group（可省）: 同一套 CLI 的多个 store 用它归组，按 CLI 名筛选时一并命中。
 SOURCES: dict[str, dict] = {
     "hermes": {
         "roots": [HOME / ".hermes"],
@@ -92,7 +93,18 @@ SOURCES: dict[str, dict] = {
         "glob": "*.jsonl",
         "kind": "jsonl",
         "shape": "opencode",
-        "label": "OpenCode",
+        "label": "OpenCode 提示词历史",
+    },
+    # OpenCode v2 的会话真源是 SQLite（session_v2 + session_message），提示词历史
+    # 只是 TUI 的输入缓冲。两个源同属一套 CLI，用 group 归组：`--cli opencode`
+    # 一次把两个 store 都选中，否则按 CLI 名字筛会把会话库漏掉。
+    "opencode-db": {
+        "roots": [HOME / ".local/share/opencode"],
+        "glob": "opencode.db",
+        "kind": "sqlite",
+        "shape": "opencode",
+        "group": "opencode",
+        "label": "OpenCode 会话库",
     },
 }
 
@@ -128,8 +140,21 @@ def is_archived(path: Path) -> bool:
     return any(marker in path.name for marker in ARCHIVED_MARKERS)
 
 
-def fingerprint_file(path: Path, size: int, mtime: float) -> str:
-    """源文件指纹：内容头 + 大小 + mtime。
+def wal_signal(path: Path) -> str:
+    """SQLite 侧写 WAL 的大小与时间。
+
+    WAL 模式的库在 checkpoint 之前主文件不动、mtime 不变，新会话只落在 -wal 里；
+    只按主文件算指纹，增量采集就会把「已经写了但没落主库」的会话判成没变化。
+    """
+    try:
+        st = path.with_name(path.name + "-wal").stat()
+    except OSError:
+        return "nowal"
+    return f"{st.st_size}:{int(st.st_mtime)}"
+
+
+def fingerprint_file(path: Path, size: int, mtime: float, extra: str = "") -> str:
+    """源文件指纹：内容头 + 大小 + mtime（sqlite 源再加 WAL 信号）。
 
     只读前 4KB：够区分两次不同写入，又不用把 200MB 的文件读完。
     """
@@ -139,7 +164,7 @@ def fingerprint_file(path: Path, size: int, mtime: float) -> str:
             head_bytes = fh.read(4096)
     except OSError:
         pass
-    return sha1(f"{size}:{int(mtime)}:{head_bytes.hex()}")[:20]
+    return sha1(f"{size}:{int(mtime)}:{head_bytes.hex()}:{extra}")[:20]
 
 
 def _iter_source_files(cli: str, spec: dict) -> list[Path]:
@@ -172,11 +197,20 @@ def discover(clis: list[str] | None = None, since_days: int = 0,
 
     since_days: 只看最近 N 天内修改过的文件；0 = 不限（仍然有文件数上限）。
     """
-    want = [c.strip() for c in (clis or []) if c.strip()] or list(SOURCES)
-    want = [c for c in want if c in SOURCES]
+    names = [c.strip() for c in (clis or []) if c.strip()]
+    if names:
+        known = [c for c in names if c in SOURCES]
+        if not known:
+            return []
+        # group：同一套 CLI 的多个 store（如 OpenCode 的提示词历史 + 会话库）一起命中；
+        # 点名某个 store 也仍然选得中它自己。
+        keys = [k for k in SOURCES
+                if k in known or (SOURCES[k].get("group") or k) in known]
+    else:
+        keys = list(SOURCES)
     cutoff = time.time() - since_days * DAY if since_days else 0.0
     found: list[SourceFile] = []
-    for cli in want:
+    for cli in keys:
         spec = SOURCES[cli]
         paths = _iter_source_files(cli, spec)
         rows: list[SourceFile] = []
@@ -185,17 +219,23 @@ def discover(clis: list[str] | None = None, since_days: int = 0,
                 st = path.stat()
             except OSError:
                 continue
-            if cutoff and st.st_mtime < cutoff:
+            extra = ""
+            stamp = st.st_mtime
+            if spec["kind"] == "sqlite":
+                extra = wal_signal(path)
+                if extra != "nowal":
+                    stamp = max(stamp, float(extra.rsplit(":", 1)[1]))
+            if cutoff and stamp < cutoff:
                 continue
             sf = SourceFile(cli=cli, path=path, kind=spec["kind"], shape=spec["shape"],
-                            size=st.st_size, mtime=st.st_mtime,
+                            size=st.st_size, mtime=stamp,
                             archived=is_archived(path))
             if st.st_size > MAX_BYTES_PER_FILE:
                 sf.warnings.append("oversized")
-                sf.fingerprint = fingerprint_file(path, st.st_size, st.st_mtime)
+                sf.fingerprint = fingerprint_file(path, st.st_size, stamp, extra)
                 rows.append(sf)
                 continue
-            sf.fingerprint = fingerprint_file(path, st.st_size, st.st_mtime)
+            sf.fingerprint = fingerprint_file(path, st.st_size, stamp, extra)
             rows.append(sf)
         rows.sort(key=lambda r: r.mtime, reverse=True)
         found.extend(rows[:max_files])

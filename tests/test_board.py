@@ -159,6 +159,288 @@ def test_qoder_adapter_prompts_only(tmp_path):
     assert docs[0].counts["events"] == 2
 
 
+# ── OpenCode：会话库是终态真源，提示词历史不是任务日志 ─────────────────
+
+
+def _opencode_db(path: Path) -> None:
+    """合成 opencode.db 的 v2 表：认证失败 / 无路由 / 正常完成，三个会话。
+
+    「正常完成」是合成的：本机 opencode.db 里 6 个会话全在起来模型调用之前就断了
+    （4 个 provider.no-route + 2 个 401），成功路径的 content/tokens 形态没有真实
+    语料可核对，适配器只能按字段名容错，这条边界在此写明。
+    """
+    conn = sqlite3.connect(path)
+    conn.execute("create table project (id text primary key, worktree text)")
+    conn.execute("create table session_v2 (id text primary key, project_id text,"
+                 " parent_id text, title text, slug text, model text, agent text,"
+                 " permission text, cost real, tokens_input integer, tokens_output"
+                 " integer, tokens_reasoning integer, tokens_cache_read integer,"
+                 " time_created integer, time_updated integer, time_idle integer,"
+                 " idle_outcome text, resume_attempts integer, version text,"
+                 " directory text, time_archived integer)")
+    conn.execute("create table session_message (id text primary key, session_id text,"
+                 " type text, seq integer, time_created integer, time_updated integer,"
+                 " data text)")
+    conn.execute("insert into project values ('p1', '/srv/proj-x')")
+    t0 = 1762315200000  # 2026-11-05 前后，毫秒 epoch（源里就是这个单位）
+    auth_err = {"type": "provider.auth", "message": "Invalid API-key provided.",
+                "status": 401}
+    # 「Cannot initialize …」这条文本命中不了 errors 的任何规则，只有源给的
+    # provider.no-route 这个名字能把它归到 model_unavailable。
+    noroute_err = {"type": "provider.no-route",
+                   "message": "Cannot initialize ollama/qwen3.5:9b-64k: 404 Not Found"
+                              " - GET https://registry.npmjs.org/@ai-sdk%2follama"
+                              " - Not found"}
+    sessions = [
+        ("ses-auth", '{"id":"glm-5","providerID":"bailian"}', "failed", t0),
+        ("ses-noroute", None, "failed", t0 + 60000),
+        ("ses-ok", '{"id":"kimi-k2.7-code","providerID":"alibaba-cn"}', "ok",
+         t0 + 120000),
+    ]
+    msgs = []
+    for sid, model, outcome, base in sessions:
+        conn.execute("insert into session_v2 (id, project_id, model, cost,"
+                     " tokens_input, tokens_output, time_created, time_updated,"
+                     " time_idle, idle_outcome, version, directory) values "
+                     "(?, 'p1', ?, 0, 0, 0, ?, ?, ?, ?, '2.2.5', '/srv/proj-x')",
+                     (sid, model, base, base + 5000, base + 6000, outcome))
+        msgs.append((sid, "user", 4, base,
+                     json.dumps({"text": f"做一轮任务：{sid}", "files": []})))
+    msgs += [
+        ("ses-auth", "assistant", 5, t0 + 1000, json.dumps({
+            "time": {"created": t0 + 1000, "completed": t0 + 5000},
+            "agent": "build", "model": {"id": "glm-5", "providerID": "bailian"},
+            "content": [], "finish": "error", "error": auth_err})),
+        ("ses-auth", "idle", 7, t0 + 6000,
+         json.dumps({"outcome": "failed", "error": auth_err})),
+        ("ses-noroute", "idle", 5, t0 + 66000,
+         json.dumps({"outcome": "failed", "error": noroute_err})),
+        ("ses-ok", "assistant", 5, t0 + 121000, json.dumps({
+            "time": {"created": t0 + 121000, "completed": t0 + 126000},
+            "agent": "build", "content": [{"type": "text", "text": "已交付"}],
+            "tokens": {"input": 800, "output": 120}, "finish": "stop"})),
+        ("ses-ok", "idle", 6, t0 + 127000, json.dumps({"outcome": "ok"})),
+    ]
+    conn.executemany("insert into session_message (id, session_id, type, seq,"
+                     " time_created, data) values (?, ?, ?, ?, ?, ?)",
+                     [(f"m{i}", sid, mtype, seq, ts, data)
+                      for i, (sid, mtype, seq, ts, data) in enumerate(msgs)])
+    conn.commit()
+    conn.close()
+
+
+def _opencode_prompts(path: Path) -> None:
+    lines = [{"input": "把看板修好", "parts": "[]", "mode": "normal"},
+             {"input": "go on", "parts": "[]", "mode": "normal"},
+             {"input": "go on", "parts": "[]", "mode": "normal"}]
+    path.write_text("\n".join(json.dumps(x) for x in lines), encoding="utf-8")
+
+
+def test_opencode_store_gives_terminal_signals_prompts_do_not(tmp_path):
+    db = tmp_path / "opencode.db"
+    _opencode_db(db)
+    parse = PARSERS["opencode"]
+    docs = {d.session_key.rsplit(":", 1)[-1]: d for d in parse(db)}
+    assert set(docs) == {"ses-auth", "ses-noroute", "ses-ok"}
+
+    got = {}
+    for sid, doc in docs.items():
+        out = derive(doc)
+        assert len(out["tasks"]) == 1, f"{sid} 不该切成多轮"
+        task = out["tasks"][0]
+        got[sid] = (task["status"], task["error_type"])
+        assert task["started_at"] and task["ended_at"]
+    # 认证失败：源给 401，归因落 auth_failed，模型调用留一行（失败的尝试也要计）
+    assert got["ses-auth"] == ("failed", "auth_failed")
+    assert len(docs["ses-auth"].events) == 3
+    # 无路由：错误文本命中不了任何规则，只有源里的错误名能归因
+    assert got["ses-noroute"] == ("failed", "model_unavailable")
+    # 正常收尾：idle outcome=ok 才是成功，不是「没有反证就算成功」
+    assert got["ses-ok"] == ("success", "")
+
+    auth = derive(docs["ses-auth"])["tasks"][0]
+    assert auth["model"] == "glm-5" and auth["provider"] == "bailian"
+    assert auth["error_detail"].startswith("provider.auth")
+    assert derive(docs["ses-noroute"])["model_calls"] == []  # 请求根本没发出去
+    ok = derive(docs["ses-ok"])["tasks"][0]
+    assert (ok["input_tokens"], ok["output_tokens"]) == (800, 120)
+
+    # 提示词历史：留一个 sessions 行，但不按行建任务
+    ph = tmp_path / "prompt-history.jsonl"
+    _opencode_prompts(ph)
+    pdocs = parse(ph)
+    assert len(pdocs) == 1
+    assert pdocs[0].counts["data_completeness"] == "prompts_only"
+    assert derive(pdocs[0])["tasks"] == [], "提示词历史又在被当成任务"
+    # 反向自检：同样的三行喂成 user 事件就是旧行为——三个无终态的 interrupted
+    from hermes_board.adapters.base import SessionDoc, text_event
+    old = SessionDoc(session_key="opencode:old", cli="opencode", events=[
+        text_event(b, "user") for b in ("把看板修好", "go on", "go on")])
+    assert [t["status"] for t in derive(old)["tasks"]] == ["interrupted"] * 3
+
+
+def test_opencode_error_names_are_existing_kinds():
+    """适配器只能把源里的错误名映射到全仓真源已有的名字，不许自造新词。"""
+    from hermes_board import errors
+    from hermes_board.adapters.opencode import _OPENCODE_KIND
+    names = {k for k, _ in errors.ERROR_KINDS}
+    assert set(_OPENCODE_KIND.values()) <= names
+    assert errors.category_of("model_unavailable") == "model"
+
+
+def _opencode_home(tmp_path: Path, monkeypatch) -> Path:
+    """造一个只放了 OpenCode 两个存储的家，并把 SOURCES 的 roots 指过去。"""
+    home = tmp_path / "home"
+    (home / ".local/state/opencode").mkdir(parents=True)
+    (home / ".local/share/opencode").mkdir(parents=True)
+    _opencode_prompts(home / ".local/state/opencode/prompt-history.jsonl")
+    _opencode_db(home / ".local/share/opencode/opencode.db")
+    old_home = src.HOME
+    monkeypatch.setattr(src, "HOME", home)
+    for spec in src.SOURCES.values():
+        monkeypatch.setitem(spec, "roots",
+                            [home / str(r).split(str(old_home) + "/", 1)[-1]
+                             for r in spec["roots"]])
+    return home
+
+
+def test_sources_cli_group_covers_both_opencode_stores(tmp_path, monkeypatch):
+    home = _opencode_home(tmp_path, monkeypatch)
+    # 按 CLI 名筛：两个 store 都要命中，否则 --cli opencode 只拿到假任务那半边
+    assert {sf.cli for sf in src.discover(clis=["opencode"])} == {"opencode",
+                                                                  "opencode-db"}
+    assert [sf.cli for sf in src.discover(clis=["opencode-db"])] == ["opencode-db"]
+    assert src.discover(clis=["不存在的cli"]) == []
+    assert (home / ".local/share/opencode/opencode.db").exists()
+
+
+def test_sqlite_wal_moves_the_fingerprint(tmp_path):
+    """WAL 模式下新数据只在 -wal 里，主库不动；指纹必须认这个变化。
+
+    不认的代价是实打实的：增量采集把「已写入但没 checkpoint」的会话判成没变化，
+    看板上的 OpenCode 永远停在上一批。
+    """
+    db = tmp_path / "opencode.db"
+    conn = sqlite3.connect(db)
+    conn.execute("pragma journal_mode=wal")
+    conn.execute("pragma wal_autocheckpoint=0")  # 别让它自己 checkpoint 回主库
+    conn.execute("create table session_v2 (id text primary key, data text)")
+    conn.execute("insert into session_v2 values ('s1', 'x')")
+    conn.commit()
+    st = db.stat()
+    before = src.fingerprint_file(db, st.st_size, st.st_mtime, src.wal_signal(db))
+    conn.execute("insert into session_v2 values ('s2', 'y')")
+    conn.commit()
+    st2 = db.stat()
+    assert (st2.st_size, st2.st_mtime) == (st.st_size, st.st_mtime), \
+        "主库被写了（大概是触发了 checkpoint），这个用例没测到 WAL 路径"
+    after = src.fingerprint_file(db, st2.st_size, st2.st_mtime, src.wal_signal(db))
+    conn.close()
+    assert after != before, "只改了 WAL，增量采集会把新会话当成没变化跳过"
+
+
+# ── 重采替换语义：upsert-only 的库不会让「少产的任务」自己消失 ──────────
+
+
+def _seed_opencode_ghosts(db_path: Path, home: Path) -> int:
+    """按「旧适配器口径」预先落幽灵行，返回种下的行数。
+
+    两类都要种：① prompt-history 这个 key 还在、但新一轮不再产任务；② 连 key 都
+    换了的会话（源里已不存在）。只测 ① 会漏掉真实事故的形状——opencode 这次改的
+    正是 key 口径，光按新 doc 的 key 清是清不干净的。
+    """
+    conn = connect(db_path)
+    init_db(conn)
+    prompts = str(home / ".local/state/opencode/prompt-history.jsonl")
+    db_ref = str(home / ".local/share/opencode/opencode.db") + "#session/ses-gone"
+    seeded = 0
+    for key, ref, n in (("opencode:prompt-history", prompts, 3),
+                        ("opencode:ses-gone", db_ref, 2)):
+        conn.execute("insert into sessions (session_key, cli, source_ref) values (?,?,?)",
+                     (key, "opencode", ref))
+        for seq in range(1, n + 1):
+            conn.execute("insert into tasks (task_id, session_key, cli, seq, status) "
+                         "values (?,?,?,?,?)",
+                         (f"{key}#{seq}", key, "opencode", seq, "interrupted"))
+            seeded += 1
+    conn.commit()
+    conn.close()
+    return seeded
+
+
+def _ghost_count(conn) -> int:
+    return conn.execute(
+        "select count(*) from tasks where session_key in "
+        "('opencode:prompt-history', 'opencode:ses-gone')").fetchone()[0]
+
+
+def test_reingest_replaces_ghost_rows_when_asked(tmp_path, monkeypatch):
+    home = _opencode_home(tmp_path, monkeypatch)
+    db = tmp_path / "board.db"
+    assert _seed_opencode_ghosts(db, home) == 5
+    conn = connect(db)
+    stats = run_ingest(conn, clis=["opencode"], force=True, replace=True)
+    assert _ghost_count(conn) == 0, f"replace 重采后幽灵还在：{stats}"
+    assert stats["pruned"] == 5, stats
+    # 新口径的任务照常进来，没有被清理顺手带走
+    assert stats["tasks"] == conn.execute(
+        "select count(*) from tasks where cli='opencode'").fetchone()[0] > 0
+    conn.close()
+
+
+def test_reingest_without_replace_is_still_append_only(tmp_path, monkeypatch):
+    """默认口径不许变：清行是破坏性动作，不能由一次普通重采顺带触发。"""
+    home = _opencode_home(tmp_path, monkeypatch)
+    db = tmp_path / "board.db"
+    _seed_opencode_ghosts(db, home)
+    conn = connect(db)
+    stats = run_ingest(conn, clis=["opencode"], force=True)
+    assert stats["pruned"] == 0
+    assert _ghost_count(conn) == 5, "默认重采把行删了——这会一次误删就不可回滚"
+    conn.close()
+
+
+def test_source_key_lookup_escapes_path_underscores(tmp_path):
+    """路径里的 `_` 是字面量。当通配符用会让 a_b.jsonl 匹配到 axb.jsonl，
+    于是清理动作打到别人的会话上——删除操作没有第二次机会。"""
+    from hermes_board.ingest import _keys_of_source
+    db = tmp_path / "x.db"
+    conn = connect(db)
+    init_db(conn)
+    for key, ref in (("keep", "/p/a_b.jsonl"), ("collide", "/p/axb.jsonl"),
+                     ("pct", "/p/a%b.jsonl")):
+        conn.execute("insert into sessions (session_key, cli, source_ref) values (?,?,?)",
+                     (key, "opencode", ref))
+    conn.commit()
+    sf = src.SourceFile(cli="opencode", path=Path("/p/a_b.jsonl"),
+                        kind="jsonl", shape="opencode")
+    assert _keys_of_source(conn, sf) == ["keep"]
+    conn.close()
+
+
+def test_source_key_lookup_covers_both_source_ref_shapes(tmp_path):
+    """事件流源把 source_ref 登记成 `cli:路径`（segments.py:534），转录源登记成
+    `路径` 或 `路径#…`。只认一种的话，另一种的幽灵行清不掉——而且清不到就是
+    静默清不到，比报错更糟。"""
+    from hermes_board.ingest import _keys_of_source
+    db = tmp_path / "y.db"
+    conn = connect(db)
+    init_db(conn)
+    for key, cli, ref in (("by-path", "codex", "/p/rollout.jsonl"),
+                          ("by-prefixed", "qoder-segments", "qoder-segments:/p/s.jsonl"),
+                          ("other", "qoder-segments", "qoder-segments:/p/other.jsonl")):
+        conn.execute("insert into sessions (session_key, cli, source_ref) values (?,?,?)",
+                     (key, cli, ref))
+    conn.commit()
+    plain = src.SourceFile(cli="codex", path=Path("/p/rollout.jsonl"),
+                           kind="jsonl", shape="codex")
+    seg = src.SourceFile(cli="qoder-segments", path=Path("/p/s.jsonl"),
+                         kind="jsonl", shape="segments")
+    assert _keys_of_source(conn, plain) == ["by-path"]
+    assert _keys_of_source(conn, seg) == ["by-prefixed"]
+    conn.close()
+
+
 def test_redaction_never_leaks_secret():
     # 键名与赋值符运行期拼接：源码不出现明文赋值形态（过本仓 secret 门禁），
     # 但 redact() 收到的文本仍是真实命中样式。
