@@ -66,6 +66,22 @@ def _tool_calls_of(raw) -> list[dict]:
     return [c for c in data if isinstance(c, dict)]
 
 
+def _call_name(call: dict) -> str:
+    """工具名。Responses-API 形态把名字嵌在 `function.name` 里，只取顶层键会得到
+    一片 `unknown`（实测本机 hermes state.db 2243/2243 个调用元素都是嵌套形态）。"""
+    fn = call.get("function")
+    if isinstance(fn, dict) and fn.get("name"):
+        return str(fn["name"])
+    return str(call.get("name") or call.get("tool_name") or "unknown")
+
+
+def _call_inputs(call: dict):
+    fn = call.get("function")
+    if isinstance(fn, dict) and fn.get("arguments") is not None:
+        return fn["arguments"]
+    return call.get("arguments") or call.get("input") or call.get("params")
+
+
 def parse(path: Path, **kw) -> list[SessionDoc]:
     conn = _connect(path)
     if conn is None:
@@ -146,8 +162,8 @@ def _events_from_message(m) -> list[Event]:
                               usage={"output_tokens": token_count} if token_count else None,
                               finish_reason=finish_reason or ""))
     for call in _tool_calls_of(tool_calls):
-        name = str(call.get("name") or call.get("tool_name") or "unknown")
-        args = call.get("arguments") or call.get("input") or call.get("params")
+        name = _call_name(call)
+        args = _call_inputs(call)
         out.append(tool_event(name, call_id=str(call.get("id") or call.get("call_id") or ""),
                               inputs=args, ts=stamp))
     if role == "tool" and tool_name:
