@@ -945,6 +945,7 @@ tasks:
     - bash scripts/all_gate.sh → ALL_GATE_OK
     evidence:
     - 2026-11-05 勘察数字见 inputs；本卡未开工，落地后按实测补齐
+    - "2026-11-05 19:54 复测（`python3 scripts/compression_cost.py --since 2026-11-05 --json`，只读 profile 日志，9 个 profile）：attempts=59、aux 合计 3,356.7s、撞顶 13 次（每次等满 600s，合计 7,800.6s 墙钟）；同日任务推理 296 次 / 39,519.7s ⇒ 压缩占已记录推理墙钟 7.8%。该比值是下界：分母含并发排队墙钟（HC-28），FC-32 把在飞压到 1 后分母变小、占比会显性上升。口径注：本行是快照，日志仍在长（首测 19:3x 为 58 次/8.0%），要结论须当场复跑取数，勿引用本行数字（HC-31）"
     risk_level: confirm
     owner: engineer
     status: planned
@@ -1015,7 +1016,6 @@ tasks:
       - "`bash scripts/all_gate.sh` → ALL_GATE_OK"
     evidence:
       - "2026-11-05 19:41 复测：`bash -n` 仍报行 219 EOF；mtime 18:59:47 未推进，说明不是「正被写的瞬时态」而是停在未完成改动上"
-      - "2026-11-05 压缩成本实测（`python3 scripts/compression_cost.py --since 2026-11-05`，只读 profile 日志）：attempts=58、aux 合计 3,356.7s、撞顶 12 次（各等 600s，合计 7,200.5s 墙钟）；同日任务推理 296 次 / 38,831s ⇒ 压缩占已记录推理墙钟的 8.0%。该比值是**下界**：分母里的任务墙钟含并发排队时长（OLLAMA_NUM_PARALLEL=1 时墙钟≈并发数×自身计算，见 HC-28），FC-32 把在飞压到 1 之后分母会变小、占比会显性上升"
       - "本卡登记时未动代码：缺陷定位（行 147 的引号配对）来自只读 `grep` + `sed -n '205,225p'`，未写入他人文件；号取 FC-34（FC-32/FC-33 已被派单限流卡与工具面卡占用，FC-28 为 config_surface_audit 预留）"
     risk_level: auto
     owner: engineer
