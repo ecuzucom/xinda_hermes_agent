@@ -57,6 +57,40 @@ def test_memory_check_falls_back_to_example(tmp_path, capsys):
     assert "LESSONS_FALLBACK" in err, err
 
 
+def test_plan_check_does_not_call_template_live_ledger(tmp_path, monkeypatch, capsys):
+    """`--check` 校验的是演练模板时，不许报 `BACKLOG_OK`（假绿）。
+
+    为什么单独钉一条
+        本仓 `agentops/loop/backlog.yaml` 被 .gitignore 判为运行现场，跨项目卡的真源是
+        `legion-backlog.yaml`。于是裸跑 `python3 -m agentops.loop.plan --check` 会回退到
+        `backlog.example.yaml` 并打出 `BACKLOG_OK tasks=14 status={'done': 14}`——
+        读命令的人会以为"框架卡全绿"，而真实状态是 4 张卡未收口。
+        回退本身是对的（`HC-09`，裸克隆要能起来），错的是** verdict 不区分来源 **。
+    """
+    from agentops.loop import plan
+    template = os.path.join(REPO, "agentops/loop/backlog.example.yaml")
+    shutil.copy(template, str(tmp_path / "backlog.example.yaml"))
+    monkeypatch.setattr(plan, "BACKLOG", str(tmp_path / "backlog.yaml"))
+    monkeypatch.setattr(plan.paths, "WS", str(tmp_path))
+    rc = plan.main(["--check"])
+    out = capsys.readouterr()
+    assert rc == 4, f"模板顶上时必须非零，实得 rc={rc}"
+    assert "BACKLOG_OK" not in out.out, out.out
+    assert "BACKLOG_TEMPLATE_NOT_LIVE" in out.out, out.out
+    assert "legion-backlog.yaml" in out.out, "要指名该跑哪张真源"
+
+
+def test_plan_check_still_ok_for_real_ledger(tmp_path, capsys):
+    """反例：现场台账存在时判据不变（回退不许改变优先级，也不许反过来误伤真源）。"""
+    from agentops.loop import plan
+    shutil.copy(os.path.join(REPO, "agentops/loop/legion-backlog.yaml"),
+                str(tmp_path / "backlog.yaml"))
+    monkeypatch_rc = plan.main(["--check", "--file", str(tmp_path / "backlog.yaml")])
+    out = capsys.readouterr()
+    assert monkeypatch_rc == 0, out.out + out.err
+    assert "BACKLOG_OK" in out.out, out.out
+
+
 def test_inventory_falls_back_to_example(tmp_path):
     path = _example(tmp_path, "agentops/registry.example.yaml", "registry.yaml")
     data = inventory.load(path)

@@ -21,7 +21,12 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 
-BOARD = "inspect-robot-ws"
+BOARD = os.environ.get("INSP_KANBAN_BOARD", "inspect-robot-ws")
+# 每条战线一份 host/hermes_kanban_submit.sh，wrapper 内的 BOARD 是硬编码固定边界
+# （OpenClaw 侧只放开「往这张固定看板建一张卡」这一个动作，不接受参数覆盖）。
+# 所以去重读的看板必须与派单落的看板是同一个：非默认战线必须由调用方显式给出
+# 自己的 wrapper，否则宁可失败关闭，也不出现"A 板去重、B 板派单"的错账。
+DEFAULT_BOARD = "inspect-robot-ws"
 TITLE_MAX_BYTES = 200
 BODY_MAX_BYTES = 16384
 TICK_TIMEOUT = 120
@@ -106,8 +111,22 @@ def main(argv=None):
         or os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
     parser.add_argument("--module-root", help="agentops 所在仓库，默认同 --project-root")
     parser.add_argument("--backlog", help="默认 <project-root>/agentops/loop/backlog.yaml")
+    parser.add_argument(
+        "--board", default=os.environ.get("INSP_KANBAN_BOARD"),
+        help=f"要去重的看板名，默认 {DEFAULT_BOARD}（与项目侧 wrapper 的固定看板一致）")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
+
+    global BOARD
+    if args.board:
+        BOARD = args.board
+    if BOARD != DEFAULT_BOARD and "INSP_KANBAN_WRAPPER" not in os.environ:
+        # 去重读 A 板、派单落 B 板 = 同名卡重复派发，正是"每 tick 最多一张卡"要防的踩踏。
+        print(f"ERROR: 看板 {BOARD} 不是默认战线，必须同时给出该战线自己的派单入口"
+              f"（INSP_KANBAN_WRAPPER=<该战线>/host/hermes_kanban_submit.sh，"
+              f"其内部 BOARD 固定为 {BOARD}），否则去重与派单会落在不同看板。",
+              file=sys.stderr)
+        return 2
 
     root = os.path.realpath(args.project_root)
     module_root = os.path.realpath(args.module_root or root)

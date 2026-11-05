@@ -234,10 +234,21 @@ def main(argv=None):
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"BACKLOG_ERROR: {exc}", file=sys.stderr)
         return 3
+    # 回退补空位是对的（HC-09），但 verdict 必须说出它校验的是哪一份：
+    # 现场台账缺位时用演练模板顶上并报 BACKLOG_OK，读命令的人会当成"卡全绿"。
+    template_only = not os.path.exists(args.file or BACKLOG)
     if args.check:
         counts = {}
         for task in data["tasks"]:
             counts[task["status"]] = counts.get(task["status"], 0) + 1
+        if template_only:
+            print("BACKLOG_TEMPLATE_NOT_LIVE: 校验的是演练模板 "
+                  f"{paths.rel(paths.example_path(args.file or BACKLOG))}，"
+                  f"不是现场台账（tasks={len(data['tasks'])}）；"
+                  "框架跨项目卡真源: --file agentops/loop/legion-backlog.yaml，"
+                  f"项目现场起步: cp {paths.rel(paths.example_path(BACKLOG))} "
+                  f"{paths.rel(BACKLOG)}")
+            return 4
         print(f"BACKLOG_OK tasks={len(data['tasks'])} "
               f"status={dict(sorted(counts.items()))}")
         return 0
