@@ -74,3 +74,43 @@ lessons:
   scope: gate_enforcement
   status: active
   note: 不指认是谁推的——证据只支持「不是我这次推送造成的」这一句
+- id: L-13
+  symptom: 执行 kimi 全厂摘除时，把 `~/.openclaw/config/model-fallback.json` 等五个文件里的 `minimax-cn/*`
+    判成「providers 未声明即悬空、这些引用本就坏」，并写进了记录层提交，之后靠自查推翻
+  root_cause: 读漏一个限定词——`openclaw.json` 的 models 段第一件事是 mode=merge，`providers`
+    子块是与内置目录合并的增量声明、不是白名单；我只读了 providers 的键集合就套用了「未列即无效」的语义。次因是跨源错配：旁证引的是
+    opencode 侧的 `minimax/MiniMax-M2.5`（另一个 provider id、404 归因），与 `minimax-cn` 不是同一档。与
+    HC-21（取证跑在错误的目录层）同族，但这次错层级不在路径而在配置语义：merge/override/allowlist
+    这类词决定「列出来的键」是增量还是全集
+  fix: 就地撤回 docs/12 §10 那句并补三条反证（models.mode=merge；安装目录 dist/provider-env-vars-*.mjs 映射
+    minimax-cn→MINIMAX_API_KEY；`load-env-vars.sh` 确实导出该变量）；当前口径：**判「某 provider
+    引用是否悬空」前，必须先读同段的 mode/merge 语义并到安装目录反查内置 provider
+    表，两级证据齐了才能说「坏」**
+  evidence_path: docs/12_四战线勘察增量_Phase3_20261105.md §10 补正块；复算 grep -rl minimax-cn
+    ~/.nvm/versions/node/*/lib/node_modules/openclaw/dist/ 与 grep -rhoE '"minimax-cn"[^}]{0,80}'
+    dist/provider-env-vars-*.mjs
+  case: 未用例化——本仓没有 openclaw 配置语义的可判面；若要机判，应在 FC-28 的配置面审计工具里把「mode=merge
+    ⇒ providers 非白名单」做成一条解析规则
+  commit: 7226279
+  expires_at: '2027-04-30'
+  scope: evidence_hygiene
+  status: active
+  note: 摘除动作本身不受影响——kimi 是按人类裁定删档，不是因为解析不到才删
+- id: L-14
+  symptom: 为按 R11 逐面盘点废弃模型通道，跑了一条裸 grep -r 扫多 CLI 家目录，把两行 KIMI_API_KEY
+    的密钥值整行带进会话与转录；这是本机纪律「凭据不进对话」明令禁止的传播路径，且发生在一次本该降低暴露面的死凭据摘除里
+  root_cause: 扫描意图锁的是模型名，命中面却是「名字里含该模型名的凭据文件」——env 类文件里变量名与值同行；我把
+    R11 的「配置面」读成文件集合去整片扫，没按文件名排除凭据面。文件权限 600 挡不住持有者自己的检索姿势
+  fix: ① 引用面盘点改为只输出变量名/路径（grep -oE '^[A-Za-z_][A-Za-z0-9_]*=' 或 -l）；② 停用一律注释
+    + *.bak、权限复核 600（顺带把含凭据却 755 的 load-env-vars.sh 收到 600）；③ R11
+    复测口径与本机纪律各补一条硬规则；④ 暴露面实测：git grep 明文凭据形态 0 命中、secret_scan
+    hits=0、转录文件 600，故轮换是正确而非紧急的收口，且属人类动作
+  evidence_path: docs/03_自我学习日志.md HC-27；docs/12_四战线勘察增量_Phase3_20261105.md §10 凭据泄漏暴露面段；docs/03-gate-rules.md
+    R11 names-only 口径
+  case: 未用例化——待 FC-28（scripts/config_surface_audit.py：五类配置面只输出路径/行号/变量名、值一律
+    <redacted>）落地后回填用例名
+  commit: f04badc
+  expires_at: '2027-04-30'
+  scope: credential_hygiene
+  status: active
+  note: FC-28 尚未入库（legion-backlog.yaml 与 docs/04 当日被在飞的 FC-24 占用，单写者规矩下不替他人提交半成品）
