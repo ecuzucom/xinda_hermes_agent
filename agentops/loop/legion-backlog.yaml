@@ -557,3 +557,33 @@ tasks:
       - agentops/loop/legion-backlog.yaml
     depends_on: []
     priority: 90
+
+  - id: FC-22
+    objective: 给派单入口加正文注入面防护——host/hermes_kanban_submit.sh 只收 --body <文本>，调用方按惯例双引号内联，而双引号不保护反引号与美元符：2026-11-05 实测 YY-04 卡正文的 Maven flag 名被替换成空（字面 87 字节的正文，审计记 body_bytes=62）
+    inputs:
+      - "探针复算：--dry-run 传一串含反引号与美元符括号的正文，读 data/logs/hermes_kanban_submit.jsonl 的 body_bytes 与字面长度对账（本日实测 62 vs 87）"
+      - "host/hermes_kanban_submit.sh 现有参数面（第 18-24 行注释列出的白名单参数；第 123-125 行已在内部用 mktemp + --body-file 传给 hermes）"
+      - "该脚本原注释写明的边界：正文只收文本、不收文件路径，避免调用方借派单入口读本机任意文件——本卡不得拆掉这条"
+      - docs/03_自我学习日志.md HC-23（本卡成因与当日损伤面收窄结论）
+    constraints:
+      - 新增的 --body-file 只允许读指定 spool 目录下的普通文件：realpath 必须落在该目录内、不是符号链接、不是 FIFO/设备、单文件上限沿用 16KB；任一条不满足就拒绝并退出，不回退成「那我先读一下」
+      - 不许改成从环境变量或 stdin 无校验地吞正文，也不许为省事把 --body 换成 eval/未引号变量——那正是本卡要修的形态
+      - 审计行为保持向后兼容：仍写 body_bytes，另加正文摘要（sha256 前 12 位）与来源标记（inline 或 body-file），不加正文内容本身（审计日志会入库，卡片正文可能含项目内部路径）
+      - 不动该脚本的白名单角色、看板名、max-runtime/max-retries 上下限与安全红线文案；那是运动/喷放/部署审批面，与本卡无关
+      - 派单入口属数字工程师的执行链，改完必须自证：先给一条「含反引号的正文经 --body-file 后字节数与字面一致」的 RED→GREEN 用例，再跑该仓 bash ci/static.sh 不低于基线
+    acceptance:
+      - "存在用例证明：同一段含反引号与美元符的正文，经 --body-file 传入后审计 body_bytes 等于其字面字节数（当前 inline 形态下二者不等，即本卡的 RED）"
+      - "存在拒绝用例：--body-file 指向 spool 目录之外、符号链接、超 16KB 三种情况都被拒绝且退出码非零，且不创建任务"
+      - "审计新增字段来源标记与正文摘要，且不含正文内容；--dry-run 行为不变（只打印与写审计，不建卡）"
+      - "bash ci/static.sh 不低于基线（现网 532+ passed / 1 skipped）；两行复算命令与输出写回本卡 evidence"
+    evidence:
+      - docs/03_自我学习日志.md HC-23（当日 6 张卡反引号计数为 0，故未发生意外执行；损伤面只有 flag 名变空一处）
+    risk_level: auto
+    owner: engineer
+    status: planned
+    approval: none
+    allowed_paths:
+      - host/
+      - tests/
+    depends_on: []
+    priority: 91
