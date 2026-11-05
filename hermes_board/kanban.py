@@ -192,6 +192,7 @@ def board_snapshot(board: dict, now: int | None = None,
             cards.append(_card(row, _event_trail(conn, row["id"]), now, stall_minutes))
         parents, link_evidence = _creator_map(conn)
         slim_keys = ("id", "title", "assignee", "status", "elapsed_seconds",
+                     "max_runtime_seconds",
                      "heartbeat_age_seconds", "stalled", "overrun", "block_reason",
                      "last_event")
         coordinators = [c for c in cards if c["assignee"] == ORCHESTRATOR_ASSIGNEE]
@@ -247,7 +248,11 @@ def _line(c: dict) -> str:
     if c["status"] == "running":
         parts = []
         if c["elapsed_seconds"] is not None:
-            parts.append(f"run={c['elapsed_seconds']}s")
+            # 把预算一起写出来：只报「已跑 2013s」看不出还剩多少，监听的人
+            # 就没法在超预算被 kill 之前决定要不要扩预算或收手
+            limit = c.get("max_runtime_seconds")
+            parts.append(f"run={c['elapsed_seconds']}s"
+                         + (f"/{limit}s" if limit else ""))
         if c["heartbeat_age_seconds"] is not None:
             parts.append(f"心跳={c['heartbeat_age_seconds']}s前")
         if c["stalled"]:

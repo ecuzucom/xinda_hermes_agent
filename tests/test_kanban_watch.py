@@ -201,6 +201,22 @@ def test_structured_link_wins_over_time_window(tmp_path):
     assert snap["link_evidence"] == {"task_links": 1, "created_with_creator_task_id": 2}
 
 
+def test_render_shows_elapsed_against_budget_not_elapsed_alone(tmp_path):
+    """在跑卡要连预算一起报：只听「已跑 2013s」没法判断还剩多少，等 ⚠超预算 出现时
+    卡片已经被 kill 了。没有预算的卡不许渲染出 `/None` 这种假分数。"""
+    snap = _snapshot(_make_board(tmp_path))
+    text = kb.render([snap])
+    assert "run=600s/2700s" in text                      # t_child_a：已跑/预算
+    assert "run=600s/300s" in text                       # t_child_c：已跑到预算的 2 倍
+    no_budget = [c for d in snap["dispatches"] for c in d["cards"]]
+    # 分派列表和「需人看」列表里是两份不同的卡字典，两边都得抹掉预算才测得准
+    for pool in (no_budget, snap["running"], snap["stalled"]):
+        for c in pool:
+            c["max_runtime_seconds"] = None
+    text = kb.render([snap])
+    assert "run=600s" in text and "/None" not in text and "run=600s/" not in text
+
+
 def test_render_and_signature_drive_the_watcher(tmp_path):
     snap = _snapshot(_make_board(tmp_path))
     text = kb.render([snap])
