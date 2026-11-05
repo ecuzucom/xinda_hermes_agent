@@ -59,6 +59,7 @@
 | 真模型编辑真项目怎么落地（治本 D）？ | `10_治本D_真模型编辑真项目落地卡.md` | 记录（2026-11-05 入库） |
 | 本仓怎么开到「可开源」、发布前后哪些是 agent 无权自批的闸 | `11_开源就绪_Phase3.md` | 记录（BLOCKER 清单 + §5 发布流程 + §6 执行顺序） |
 | Phase 2 之后今天实测新增了什么、哪些前提被推翻 | `12_四战线勘察增量_Phase3_20261105.md` | 记录（含本页 §2 一次假 P0 的就地更正 / yiye diff 噪声根因 / FC-13~19 来源） |
+| 本地 qwen（Ollama）与云端 kimi 通道对智能体的实际差别 | `13_本地qwen与云端通道对智能体的影响_20261105.md` | 记录（看板库实测对照，含 §5 局限；不构成路由裁定） |
 | `oagent` + `hermes_board` 这次实现的设计口径 | [`superpowers/specs/2026-11-04-local-agent-cli-design.md`](superpowers/specs/2026-11-04-local-agent-cli-design.md) | 实现图纸（不属两层） |
 | 那张设计是怎么被逐任务落地的 | [`superpowers/plans/2026-11-04-local-agent-cli.md`](superpowers/plans/2026-11-04-local-agent-cli.md) | 实现计划（不属两层） |
 
