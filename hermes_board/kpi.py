@@ -10,7 +10,7 @@ interrupted、denied 同样是失败，不得掉出失败统计。
 """
 from __future__ import annotations
 
-from .errors import TERMINAL_SQL
+from .errors import (MISSING_ATTRIBUTION, TERMINAL_SQL, UNATTRIBUTED_WHERE)
 from .filters import task_scope
 from .store import fetch_all
 
@@ -24,9 +24,12 @@ def kpi(conn, filters: dict | None = None) -> dict:
                SUM(CASE WHEN t.status IN {TERMINAL_SQL} THEN 1 ELSE 0 END) AS terminal,
                SUM(CASE WHEN t.status IN {TERMINAL_SQL}
                         AND t.status <> 'success' THEN 1 ELSE 0 END) AS fail,
+               SUM(CASE WHEN t.status_reason = ? AND t.status IN {TERMINAL_SQL}
+                        AND t.status <> 'success' THEN 1 ELSE 0 END) AS fail_marked,
+               SUM(CASE WHEN {UNATTRIBUTED_WHERE} THEN 1 ELSE 0 END) AS fail_unlabelled,
                SUM(CASE WHEN t.status IN ('running','queued','awaiting_human') THEN 1 ELSE 0 END) AS active,
                AVG(t.duration_ms) AS avg_ms, MAX(t.duration_ms) AS max_ms
-        FROM tasks t WHERE 1=1{where}""", params)[0]
+        FROM tasks t WHERE 1=1{where}""", (MISSING_ATTRIBUTION, *params))[0]
     terminal = row["terminal"] or 0
     out = {
         "tasks": row["tasks"] or 0,
@@ -38,6 +41,15 @@ def kpi(conn, filters: dict | None = None) -> dict:
         "failure_rate": round((row["fail"] or 0) / terminal, 4) if terminal else None,
         "avg_duration_ms": int(row["avg_ms"]) if row["avg_ms"] else None,
         "max_duration_ms": row["max_ms"],
+        # 裁定 B（FC-31）：failure_rate 的分母不动，但必须同屏给出「这些失败里有几条
+        # 说不清依据」，否则 0.389 会被读成一个每条都可核对的数字。
+        # marked = 已显式承认的盲区（补它要靠重采/换存储，不靠代填）；
+        # unlabelled = 连承认都还没有 = 没跑过状态收口，属 `check-attribution` 的红线。
+        "failures_without_basis": {
+            "marked": row["fail_marked"] or 0,
+            "unlabelled": row["fail_unlabelled"] or 0,
+            "basis": MISSING_ATTRIBUTION,
+        },
     }
     # 状态分布
     out["status_breakdown"] = {

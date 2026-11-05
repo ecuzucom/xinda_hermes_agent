@@ -4,6 +4,7 @@
   sources   数据源只读盘点
   ingest    采集：解析各套 CLI 会话/事件流/任务清单 → 落库（增量）
   analyze   状态收口 + 归因 + 经验提炼（基于已落库数据）
+  check-attribution  机判门：每条终态失败行都要有可核对依据（FC-31 裁定 B）
   kpi       终端打印核心指标
   trend     终端打印失败趋势可视化（按天×错误类型）
   report    生成 Markdown/JSON 报告
@@ -19,6 +20,7 @@ from pathlib import Path
 
 from . import __version__
 from . import sources as sources_mod
+from .errors import MISSING_ATTRIBUTION
 from .filters import clean_filters
 from .ingest import run_ingest
 from .kpi import kpi
@@ -69,6 +71,11 @@ def main(argv: list[str] | None = None) -> int:
                         "用于适配器口径变更之后清掉幽灵任务")
     p.add_argument("--no-analyze", action="store_true", help="采集后不跑归因/经验")
     p = sub.add_parser("analyze", help="归因 + 经验提炼")
+    p = sub.add_parser("check-attribution",
+                      help="机判门：终态失败行必须带可核对依据；有「连依据都没有」的行即退出码 1")
+    p.add_argument("--label", action="store_true",
+                   help="先把「status_reason 与 error_type 全空」的行打上 MISSING_ATTRIBUTION"
+                        "（只填空、不覆盖已有依据），再检查")
     p = sub.add_parser("kpi", help="打印核心指标")
     _add_filter_args(p)
     p = sub.add_parser("trend", help="打印失败趋势可视化")
@@ -118,6 +125,7 @@ def main(argv: list[str] | None = None) -> int:
 
     conn = connect(args.db)
     init_db(conn)
+    rc = 0
 
     if args.cmd == "sources":
         inv = sources_mod.inventory(_split_clis(args.cli) or None)
@@ -132,6 +140,24 @@ def main(argv: list[str] | None = None) -> int:
         print(dumps(stats))
     elif args.cmd == "analyze":
         print(dumps(refresh(conn)))
+    elif args.cmd == "check-attribution":
+        from . import states as states_mod
+        if args.label:
+            n = states_mod.label_unattributed(conn)
+            conn.commit()
+            print(f"labelled={n}", file=sys.stderr)
+        gaps = states_mod.attribution_gaps(conn)
+        print(dumps({
+            "failure_rate": kpi(conn)["failure_rate"],
+            "unlabelled": gaps["unlabelled"],
+            "marked": gaps["marked"],
+            "by_cli": gaps["by_cli"],
+            "basis_marker": MISSING_ATTRIBUTION,
+            "remedy": "重采 python3 -m hermes_board ingest --cli <cli> --full --force "
+                      "--replace（FC-29），或按 FC-30 换存储；不许由 agent 代填原因",
+        }))
+        if gaps["unlabelled"]:
+            rc = 1
     elif args.cmd == "kpi":
         print(dumps(kpi(conn, _filters_from(args))))
     elif args.cmd == "trend":
@@ -153,7 +179,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             sys.stdout.write(to_csv(conn, args.table))
     conn.close()
-    return 0
+    return rc
 
 
 if __name__ == "__main__":

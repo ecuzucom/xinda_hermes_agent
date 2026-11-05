@@ -139,6 +139,29 @@ gate/fileops_gate.sh yaml <file...>
 
 ---
 
+## R12 · 失败率的分母只准人类改；agent 只准把「说不清依据」显式化
+
+2026-11-05 人类对 `FC-31` 的裁定（原话「同意 分母裁定」，未点 A/B 字母）。落地成一条口径纪律：
+
+- **动尺子需要点名授权**：`hermes_board/errors.py` 的 `TERMINAL_STATUSES`/`TERMINAL_SQL` 与
+  `kpi.py` 的分母表达式是一个整体，agent 不得以「这批行没有执行证据」为由自行移出，也不得自加
+  `cancelled`/`abandoned` 之类的第九态之外的状态。裁定 A 案要的正是这句授权，它没给出，所以不执行。
+- **依据缺失必须可见，而不是被统计口径消化掉**：每条终态失败行都要有可核对依据（`status_reason`
+  写明源里的哪个信号，或 `error_type` 非空）。两者同时为空时由 `states.label_unattributed()`
+  （挂在 `reconcile()` 里）打上 `errors.MISSING_ATTRIBUTION` 标记——**只填空、不覆盖**已有依据，
+  且标记本身不冒充证据：它写的是「这里没有证据」。
+- **补证据只有两条正路**：重采（`FC-29` 的 `ingest --replace`）或换存储（`FC-30`）。
+  由 agent 代填一句看起来合理的原因，等于把数据盲区洗成一条有依据的失败，属违例。
+- **失败率必须与盲区同屏**：`kpi()` 的 `failures_without_basis{marked, unlabelled}` 给出
+  「这些失败里有几条说不清依据」。机判门 `python3 -m hermes_board check-attribution`
+  在存在 unlabelled 行时退出 1（`--label` 先补标记再检查）。
+- **两条判据不是同一桶，引用数字时须写明是哪条**：「无执行证据」（无 started_at、无工具/模型调用）
+  当日 89 条；「无写下来的依据」（status_reason 与 error_type 全空）当日 **536** 条
+  （codex 500 + qoder-cn 36）。打标记前后 tasks/terminal/failed/failure_rate 逐项相等
+  （5210/5141/1975/0.3842），这就是「没动分母」的证据形状。
+
+---
+
 ## 附：守卫与门禁的分工
 
 | 判定 | 由谁做 | 失败后果 |

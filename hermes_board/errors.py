@@ -172,6 +172,38 @@ TERMINAL_STATUSES = ("success", "failed", "interrupted", "timeout", "quota_limit
                      "denied")
 TERMINAL_SQL = ("('success','failed','interrupted','timeout','quota_limited','denied')")
 
+# ── FC-31 裁定 B（2026-11-05 人类原话「同意 分母裁定」）─────────────────────
+# 裁定没有点名授权改 TERMINAL_STATUSES，而 A 案（把这批移出分母）要的正是那个授权，
+# 所以尺子不动：无执行证据的 interrupted 继续算失败，failure_rate 口径不变。
+# 换来的是硬约束——每条终态失败行必须带**可核对依据**：status_reason 要说出源里的哪个
+# 信号支撑这次判定。依据缺失不许静默躺在库里：写入边界与 refresh 统一打上下面这个标记，
+# kpi 单独计数，失败率因此永远带着「其中多少条说不清依据」一起读。
+# 标记不是证据：它是「这里没有证据」的显式形态，补证据只能靠重采（FC-29 的 --replace）
+# 或换存储（FC-30），不许由 agent 代填一句看起来合理的原因。
+MISSING_ATTRIBUTION = "无依据待补（FC-31 裁定 B：仍计入失败，需重采才能补源信号）"
+
+# 判据（别名 t = tasks）：终态、非成功、且 status_reason 与 error_type 双双为空。
+# 只写这一份 SQL 形态，states / kpi / cli 都从这里取，避免四处各拼一遍口径漂移。
+UNATTRIBUTED_WHERE = (
+    "t.status IN " + TERMINAL_SQL + " AND t.status <> 'success' "
+    "AND COALESCE(TRIM(NULLIF(t.status_reason, '')), '') = '' "
+    "AND COALESCE(t.error_type, '') = ''")
+
+
+def label_missing_attribution(row: dict) -> dict:
+    """终态失败行既无 status_reason 又无 error_type 时，就地打 MISSING_ATTRIBUTION。
+
+    写入边界调用（store.upsert_task）：判定本身来自适配器与状态机，缺依据说明采集面
+    还没读到那个信号——把空值原样落库会让「说不清」和「说清了」在同一个分母里不可区分
+    （FC-31 的 inputs：现网 36 条 status_reason 为 NULL 的终态行）。
+    """
+    status = str(row.get("status") or "")
+    if status in TERMINAL_STATUSES and status != "success":
+        if not (str(row.get("status_reason") or "").strip()
+                or str(row.get("error_type") or "").strip()):
+            row["status_reason"] = MISSING_ATTRIBUTION
+    return row
+
 # 九态（需求口径）：排队中 / 运行中 / 等待人工确认 / 成功 / 失败 / 中断 / 超时 /
 # 配额受限 / 被拒绝。denied 与 awaiting_human 分列：后者是「还在等人」的活跃态，
 # 前者是「人已明确拒绝」的终态，只有拒绝进失败率分母。

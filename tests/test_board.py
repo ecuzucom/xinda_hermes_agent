@@ -16,10 +16,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from hermes_board import sources as src
 from hermes_board import states
+from hermes_board import cli as board_cli
 from hermes_board.adapters import PARSERS
 from hermes_board.adapters.codex import parse as parse_codex
 from hermes_board.adapters.qoder import parse as parse_qoder
 from hermes_board.derive import derive
+from hermes_board.errors import MISSING_ATTRIBUTION
 from hermes_board.ingest import run_ingest
 from hermes_board.issues import analyze
 from hermes_board.kpi import kpi
@@ -718,3 +720,96 @@ def test_segments_plan_incremental_skip(tmp_path, monkeypatch):
     assert stats2["files"] == 0
     assert stats2["skipped"] >= 2
     conn.close()
+
+
+# ── FC-31 裁定 B：分母不动，但每条终态失败行都要有可核对依据 ──────────────────
+
+
+def _seed_raw_failure(conn, task_id, status="interrupted", reason=None, etype=""):
+    """绕过适配器直接落一行——模拟老库里遗留的「无依据终态失败」。"""
+    conn.execute("insert into tasks (task_id, session_key, cli, seq, status, "
+                 "status_reason, error_type) values (?,?,?,?,?,?,?)",
+                 (task_id, f"raw:{task_id}", "qoder-cn", 1, status, reason, etype))
+
+
+def test_ruling_b_labels_blind_spot_without_moving_the_denominator(tmp_path):
+    """裁定 B 的两面必须同时成立：依据缺失要显式化，分母一个都不许动。
+
+    只测前一半会漏掉真正的风险——「把说不清的行标一下」很容易被实现成「顺手移出统计」，
+    那等于 agent 自己改了尺子（那是裁定 A，人类没点名授权改 TERMINAL_STATUSES）。
+    """
+    conn = connect(tmp_path / "board.db")
+    init_db(conn)
+    _seed_raw_failure(conn, "real:1", reason="本轮没有任何终态信号")
+    _seed_raw_failure(conn, "real:2", status="failed", reason="", etype="quota_limited")
+    _seed_raw_failure(conn, "blind:1")
+    _seed_raw_failure(conn, "blind:2")
+    conn.commit()
+
+    before = kpi(conn)
+    assert before["failures_without_basis"] == {"marked": 0, "unlabelled": 2,
+                                                "basis": MISSING_ATTRIBUTION}
+    assert states.reconcile(conn)["unattributed_labelled"] == 2
+
+    after = kpi(conn)
+    for key in ("terminal", "failed", "success", "failure_rate", "success_rate"):
+        assert after[key] == before[key], f"{key} 被改动=agent 自己动了分母"
+    assert after["failures_without_basis"]["marked"] == 2
+    assert after["failures_without_basis"]["unlabelled"] == 0
+    rows = fetch_all(conn, "select task_id, status_reason from tasks "
+                           "where task_id like 'blind:%'")
+    assert all(r["status_reason"] == MISSING_ATTRIBUTION for r in rows)
+    # 已有依据的行一个都不许被标记冲掉（只填空，不覆盖）
+    assert conn.execute("select status_reason from tasks where task_id='real:1'") \
+        .fetchone()[0] == "本轮没有任何终态信号"
+    assert conn.execute("select status_reason from tasks where task_id='real:2'") \
+        .fetchone()[0] == ""
+    conn.close()
+
+
+def test_ruling_b_labeling_is_idempotent(tmp_path):
+    """第二次收口不该再动库：标记后的行不再满足判据，否则每轮 analyze 都在改写历史。"""
+    conn = connect(tmp_path / "board.db")
+    init_db(conn)
+    _seed_raw_failure(conn, "blind:1")
+    conn.commit()
+    assert states.label_unattributed(conn) == 1
+    assert states.label_unattributed(conn) == 0
+    assert states.attribution_gaps(conn)["marked"] == 1
+    conn.close()
+
+
+def test_replace_reingest_clears_the_marker_back_out(tmp_path, monkeypatch):
+    """标记是「这里没有证据」的显式形态，不是终点：重采（FC-29）要能把它换回真依据。"""
+    home = _opencode_home(tmp_path, monkeypatch)
+    db = tmp_path / "board.db"
+    assert _seed_opencode_ghosts(db, home) == 5
+    conn = connect(db)
+    assert states.label_unattributed(conn) == 5
+    assert states.attribution_gaps(conn)["marked"] == 5
+    run_ingest(conn, clis=["opencode"], force=True, replace=True)
+    states.reconcile(conn)
+    gaps = states.attribution_gaps(conn)
+    assert gaps["marked"] == 0 and gaps["unlabelled"] == 0, gaps
+    assert kpi(conn)["failures_without_basis"]["marked"] == 0
+    conn.close()
+
+
+def test_check_attribution_gate_exits_1_until_the_gap_is_labelled(tmp_path, capsys):
+    """机判门本身：连依据都没有=红线（退出码 1）；已承认的盲区不挡门但要报数。"""
+    db = tmp_path / "board.db"
+    conn = connect(db)
+    init_db(conn)
+    _seed_raw_failure(conn, "blind:1")
+    conn.commit()
+    conn.close()
+
+    assert board_cli.main(["--db", str(db), "check-attribution"]) == 1
+    first = json.loads(capsys.readouterr().out)
+    assert first["unlabelled"] == 1 and first["marked"] == 0
+
+    assert board_cli.main(["--db", str(db), "check-attribution", "--label"]) == 0
+    second = json.loads(capsys.readouterr().out)
+    assert second["unlabelled"] == 0 and second["marked"] == 1
+    assert second["basis_marker"] == MISSING_ATTRIBUTION
+    assert second["by_cli"][0]["cli"] == "qoder-cn"

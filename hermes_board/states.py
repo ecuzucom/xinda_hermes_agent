@@ -197,6 +197,50 @@ def reconcile_stale_plan(conn, stale_days: int = STALE_PLAN_AFTER_DAYS) -> dict:
     return {"tasks": n}
 
 
+def label_unattributed(conn) -> int:
+    """裁定 B 的落点：给「终态失败但没有任何依据」的行打上 MISSING_ATTRIBUTION 标记。
+
+    只填空、不覆盖：判据要求 status_reason 与 error_type 同时为空，所以上一轮适配器
+    写进去的真依据不会被标记冲掉；标记本身也不冒充证据，它写的就是「这里没有证据」。
+    补证据的正确路径是重采（FC-29 的 --replace）或换存储（FC-30），不是在这里代填一句
+    看起来合理的原因——那会把数据盲区洗成一条有依据的失败。
+    """
+    before = attribution_gaps(conn)["unlabelled"]
+    if not before:
+        return 0
+    conn.execute(
+        "UPDATE tasks SET status_reason=?, updated_at=? WHERE task_id IN "
+        "(SELECT t.task_id FROM tasks t WHERE " + errors.UNATTRIBUTED_WHERE + ")",
+        (errors.MISSING_ATTRIBUTION, now_iso()))
+    return before
+
+
+def attribution_gaps(conn) -> dict:
+    """按裁定 B 的口径给「失败行里说不清依据的有多少条」，两栏含义不同：
+
+    unlabelled  连标记都没有（说明这库没跑过收口）——机判门 `check-attribution` 对此红；
+    marked      已显式承认的盲区——不挡门，但必须与 failure_rate 同屏读，
+                否则「失败率」会被当成一个每条都有依据的数字。
+    """
+    row = fetch_one(
+        conn, f"""SELECT
+            SUM(CASE WHEN {errors.UNATTRIBUTED_WHERE} THEN 1 ELSE 0 END) AS unlabelled,
+            SUM(CASE WHEN t.status_reason = ? THEN 1 ELSE 0 END) AS marked
+            FROM tasks t
+            WHERE t.status IN {errors.TERMINAL_SQL} AND t.status <> 'success'""",
+        (errors.MISSING_ATTRIBUTION,))
+    by_cli = fetch_all(
+        conn, f"""SELECT t.cli,
+                 SUM(CASE WHEN t.status_reason = ? THEN 1 ELSE 0 END) AS marked,
+                 SUM(CASE WHEN {errors.UNATTRIBUTED_WHERE} THEN 1 ELSE 0 END) AS unlabelled
+                 FROM tasks t
+                 WHERE t.status IN {errors.TERMINAL_SQL} AND t.status <> 'success'
+                 GROUP BY t.cli ORDER BY marked DESC, unlabelled DESC""",
+        (errors.MISSING_ATTRIBUTION,))
+    return {"unlabelled": row["unlabelled"] or 0, "marked": row["marked"] or 0,
+            "by_cli": by_cli}
+
+
 def rollup(conn) -> dict:
     """八态汇总：总体 / 按 cli / 按项目 / 按来源（plan vs turn）。
 
@@ -416,6 +460,8 @@ def reconcile(conn, stale_minutes: int = STALE_AFTER_MIN) -> dict:
     stats = {"projects_backfilled": backfill_projects(conn),
              "stale": reconcile_stale(conn, stale_minutes),
              "stale_plan": reconcile_stale_plan(conn)}
+    # 放在两条收口之后：它们自己会写依据，先跑就不会把刚写好的依据当成空值。
+    stats["unattributed_labelled"] = label_unattributed(conn)
     stats.update({"repeat_" + k: v for k, v in mark_repeats(conn).items()})
     stats["related_marked"] = mark_related(conn)
     stats["rollup"] = rollup(conn)
