@@ -20,6 +20,8 @@ from agentops_hub import util
 
 STATUSES = ("backlog", "planned", "in_progress", "review", "done", "blocked")
 RISK_ORDER = {"auto": 0, "confirm": 1, "human": 2}
+# human 卡离开队列（开工/评审/收口）就必须带真签字锚点；backlog/planned 允许待批。
+HUMAN_SIGNED_OFF_STATES = ("in_progress", "review", "done")
 REQUIRED_FIELDS = ("objective", "inputs", "constraints", "acceptance", "evidence")
 # 瞬时故障（超时/限流/鉴权/网络）重排上限：达此值后由 loop 置 blocked，
 # 既不会一次抖动就永久卡死，也不会无限重试烧推理额度。
@@ -77,6 +79,14 @@ def validate(data: dict) -> bool:
             raise ValueError(f"{task['id']} 依赖不存在: {missing}")
         if task["risk_level"] == "human" and not task["approval"].strip():
             raise ValueError(f"{task['id']} 是 human 级，approval 不能为空")
+        # 与 v1 同口径：判据是「有没有真锚点」而非「有没有写字」，
+        # 否则 `none` / `pending_*` 这类占位串就成了机器给自己发的空批文。
+        if task["risk_level"] == "human" \
+                and task["status"] in HUMAN_SIGNED_OFF_STATES \
+                and "signoff" not in task["approval"]:
+            raise ValueError(
+                f"{task['id']} 是 human 级且已进到 {task['status']}，"
+                "approval 必须带 signoff 锚点——机器没有替人签字的资格")
     _assert_acyclic(tasks)
     return True
 
@@ -198,6 +208,16 @@ def set_status(path: str, task_id: str, new_status: str, note: str = ""):
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         fh.writelines(lines)
+    try:
+        # 落地前回读校验（与 v1 同）：状态转移合法不等于契约成立，写坏了要当场回滚，
+        # 不能留一份让下游每个读者都硬失败的台账。
+        load(tmp)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
     os.replace(tmp, path)
     return current, new_status
 

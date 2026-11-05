@@ -69,9 +69,13 @@ bash scripts/all_gate.sh        # → ALL_GATE_OK
 
 ```
 SECRET_SCAN_OK
-421 passed                       # 含 tests/test_doc_facts.py 的文档事实对账；用例随卡增长，
-                                 # 但这个数**不是抄来的**：test_readme_passed_count_matches_collected_tests
-                                 # 拿 pytest --collect-only 的收集条数与它当场对账，写旧数即判红（钉住 HC-02）。
+N passed / 0 skipped             # 条数不写死（钉住 HC-02 的裁定见下）。复算：
+                                 #   python3 -m pytest -q --collect-only $(git ls-files 'tests/*.py') | tail -1
+                                 # 只数入库文件：本仓有并发 agent 在同一棵工作树上写在制品，
+                                 # 整树收集数比入库数多出来的那几条不属于干净克隆。
+                                 # 为什么不"当场对账"：嵌套跑一次 pytest 收集会把这条门禁从 ~30s 拖到 459s，
+                                 # 慢到没人跑的门禁等于没有门禁（判据与实测都写在
+                                 # tests/test_doc_facts.py::test_readme_does_not_pass_off_a_stale_test_count）。
                                  # skip 已归零——CONTRIBUTING.md / SECURITY.md 落地后那条「尚未落地」的 skip 转 pass。
 AGENT_EVAL_OK cases=14 deny=10   # v1 守卫评测
 EVALS_OK total=12 deny=9         # v2 golden（agentops_hub.evals，经 tests/test_evals.py 跑）
@@ -123,7 +127,8 @@ PYTHONPATH=. python3 -m hermes_board ingest --cli codex    # 按 CLI 过滤
 PYTHONPATH=. python3 -m hermes_board ingest --cli qoder-plan,qoder-segments,oagent  # 事件流+任务清单
 PYTHONPATH=. python3 -m hermes_board analyze               # 状态收口 + 归因 + 经验提炼
 PYTHONPATH=. python3 -m hermes_board kpi                   # 终端打印核心指标
-PYTHONPATH=. python3 -m hermes_board report                # 生成 Markdown/JSON 报告
+PYTHONPATH=. python3 -m hermes_board trend --days 14       # 失败趋势可视化（按天×错误类型）
+PYTHONPATH=. python3 -m hermes_board report                # 生成 Markdown/JSON 报告（含失败趋势图）
 PYTHONPATH=. python3 -m hermes_board serve                 # 本地只读 Web 看板 127.0.0.1:8788
 ```
 

@@ -181,8 +181,10 @@ async function refresh(){
  $('#trend').innerHTML=trendSvg(d.trend||[]);
  $('#issues').innerHTML=tbl(['类别','优先级','问题','次数','建议'],
   (d.issues||[]).map(x=>[x.category,x.priority,x.title,x.occurrences,x.suggestion]));
+ const lsn=[];const seen=new Set();
+ for(const x of [...(d.lessons_recent||[]),...(d.lessons||[])]){const k=x.kind+'|'+x.pattern;if(!seen.has(k)){seen.add(k);lsn.push(x);}}
  $('#lessons').innerHTML=tbl(['类型','模式','CLI','模型','置信'],
-  (d.lessons||[]).map(x=>[x.kind,x.pattern,x.recommended_cli||'',x.recommended_model||'',x.confidence]));
+  lsn.map(x=>[x.kind,x.pattern,x.recommended_cli||'',x.recommended_model||'',x.confidence]));
  $('#sessions').innerHTML=tbl(['key','CLI','项目','模型','开始','消息','工具','状态'],
   (d.sessions_recent||[]).map(x=>[x.session_key.slice(0,28),x.cli,
    (x.project||'').split('/').pop(),x.model||'',x.started_at,x.message_count,x.tool_call_count,x.status||'']));

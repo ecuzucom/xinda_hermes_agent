@@ -1,4 +1,6 @@
 """backlog schema 多战线适配：卡 ID 前缀必须项目无关（AG- 硬编码曾误杀 YY/XD 台账）。"""
+import os
+
 import pytest
 
 from agentops.loop import plan
@@ -60,6 +62,73 @@ def test_confirm_wins_over_higher_priority_human():
     data["tasks"].append(_task("AG-92"))
     data["tasks"][-1]["priority"] = 1
     assert plan.select_next(data)["id"] == "AG-92"
+
+
+# ------------------------------------------- human 卡的 approval 不许是占位串
+#
+# 已入库台账里 human 卡的 approval 实际写作 `none` / `pending_reviewer_and_human`
+# （XD-04 / YY-02，2026-11-05 实测）。而 `validate()` 的人签字判据是
+# `not approval.strip()` —— 占位串非空，于是「机器给自己发了张空批文」这条路是通的：
+# 谁都能把 human 卡 `--set XD-04:in_progress` 推出去，校验一声不响。
+# 判据应当是「有没有真锚点」，不是「有没有写字」。
+
+def test_human_card_placeholder_approval_cannot_start_work():
+    data = _backlog(["AG-93"])
+    data["tasks"][0].update(risk_level="human", status="in_progress", approval="none")
+    with pytest.raises(ValueError, match="signoff"):
+        plan.validate(data)
+    data["tasks"][0]["status"] = "review"
+    with pytest.raises(ValueError, match="signoff"):
+        plan.validate(data)
+
+
+def test_human_card_with_real_signoff_anchor_passes():
+    """反例：带 signoff 锚点放行，免得修法退化成「human 卡一律不许开工」。"""
+    data = _backlog(["AG-94"])
+    data["tasks"][0].update(risk_level="human", status="in_progress",
+                            approval="signoff 2026-11-05 用户会话批准：只动文档，不碰门禁")
+    assert plan.validate(data)
+
+
+def test_queued_human_card_may_await_signature():
+    """backlog/planned 的 human 卡还没有签字是正常状态，不许判红——
+    否则台账连「登记一张待审批的卡」都做不到。"""
+    for st in ("backlog", "planned"):
+        data = _backlog(["AG-95"])
+        data["tasks"][0].update(risk_level="human", status=st, approval="none")
+        assert plan.validate(data)
+
+
+def test_set_status_rejects_transition_that_breaks_the_contract(tmp_path):
+    """`--set` 是文本直改 status 行，改完必须回读校验后再落地。
+
+    少了这一道，把 human 卡推到 in_progress 当场不报错，却留下一份非法台账——
+    下一个读者（tick / 中枢）在 load() 处硬失败，等于把一次误操作放大成整条链路停摆。
+    """
+    import json
+
+    path = str(tmp_path / "backlog.yaml")
+    task = _task("AG-96")
+    task.update(risk_level="human", status="planned", approval="none")
+    lines = ["# 边界注释不许被 --set 抹掉\n", 'version: "1.0"\n',
+             'updated: "2026-11-05"\n', "scope: demo\n", "tasks:\n"]
+    for i, (k, v) in enumerate(task.items()):
+        if isinstance(v, list):
+            body = "[" + ", ".join(json.dumps(x, ensure_ascii=False) for x in v) + "]"
+        elif isinstance(v, str):
+            body = v
+        else:
+            body = json.dumps(v)
+        lines.append(f"{'  - ' if i == 0 else '    '}{k}: {body}\n")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.writelines(lines)
+
+    with pytest.raises(ValueError, match="signoff"):
+        plan.set_status(path, "AG-96", "in_progress")
+    text = open(path, encoding="utf-8").read()
+    assert "status: planned" in text          # 拒绝即回滚，不写脏台账
+    assert "in_progress" not in text
+    assert not os.path.exists(path + ".tmp")   # 失败连临时文件都不该留
 
 
 def test_next_names_pending_human_cards(tmp_path, monkeypatch, capsys):

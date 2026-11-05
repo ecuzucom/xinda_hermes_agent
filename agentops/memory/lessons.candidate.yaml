@@ -1,0 +1,76 @@
+version: '1.0'
+note: 未用例化的候选教训：case 指向真实用例后整条并入 lessons.yaml
+lessons:
+- id: L-08
+  symptom: inspect-ws 的每日 tick 连续 2 次 HTTP 401 失败、军团 5 个角色里 engineer/architect/documenter 一跑就 storage_unavailable，而
+    `hermes profile list` 与 tick 的 PROFILE_MAP 预检全都显示角色在册——编制看起来是齐的
+  root_cause: 两个独立缺口叠加：① profile 目录存在≠可用——install_hermes_roles.sh 对已存在目录走 SKIP_EXISTING，半创建的 profile（只有
+    SOUL.md、无 config.yaml/.env）永远修不好，tick 只判断目录存在；② 401 不在本地：default profile 继承根 config.yaml 的 fallback_providers=kimi（该
+    key 实测 incorrect_api_key_error，与已弃用 deepseek 同类死 key），本地 64K 上下文 9B 占满 12GB 单卡一慢就落兜底，落兜底即 401
+  fix: ① 按 installer 自己的 clone 源口径给三个哑角色补 researcher/config.yaml+.env 的副本（600 权限，不新增凭据、不改值），实测 engineer
+    由 storage_unavailable 变为正常连模型；② 派单前置检查必须验「model 路由存在」而不只验目录存在（尚未用例化，见 note）；③ 死 key 与 ollama 调优 drop-in（/etc/systemd/system/ollama.service.d
+    从未安装，需 sudo）属人工审批项，只出清单不代做
+  evidence_path: /home/<user>/.hermes/profiles/{engineer,architect,documenter}/config.yaml
+  case: 未用例化——待补「每个 PROFILE_MAP 角色都有 model 路由」的机判用例（建议落 scripts/hermes_config_check.py + tests/test_hermes_config_check.py）
+  commit: 1e08c93
+  expires_at: '2026-12-31'
+  scope: hermes_profiles_routing
+  status: active
+  note: 修复落点是机器配置（~/.hermes/profiles/{engineer,architect,documenter}），不是本仓提交；此处 commit 记登记时的 HEAD。⚠ 本条尚未用例化（待补「每个
+    PROFILE_MAP 角色都有 model 路由」的机判用例，建议落 scripts/hermes_config_check.py + tests/test_hermes_config_check.py），记
+    status=active 是承认它是现役约束：profile 目录存在≠可用，tick 的 PROFILE_MAP 预检会放行哑角色。军团容量真相：单张 RTX 3060 12GB 上 qwen3.5:9b-64k
+    常驻 11.48GB、NUM_PARALLEL 默认 1 ⇒ 并发泳道事实上=1；inspect 板 running=5 是排队不是并行，并发上限须先按 GPU 容量核定
+- id: L-09
+  symptom: 勘察 xinda 战线（docs/03 HC-21）得出「6362 个 .java 里 git 只跟踪 1 个 ⇒ 版本控制真空」，据此开出 FC-13 的 P0、写进记录层与台账并提交 b4af474，之后才被一次意外的
+    legion_preflight 判红带出真相：后端仓 xinda-consume 自身 188 个提交、6171 个 .java 已跟踪
+  root_cause: 取证跑在错误的目录层——<ws>/xinda_zy 这一层的 git 根是外层杂仓 /tools，真实项目仓在下一层。更深一层是答案本来就在真值表里：registry.legion.yaml 的
+    xinda 行 repo 字段自 2026-11-04 就明写双子仓结构，而我在只读了 ledger 与 known_gaps 两个字段的情况下就下了结论
+  fix: 任何「整个项目没有版本控制」级结论必须先在目标目录跑 rev-parse --show-toplevel 并确认它等于该目录本身；就地更正四处（docs/12 §2 更正块、FC-13 降为治理卡
+    priority 100→94、registry known_gaps 补热区分布、docs/04 与 docs/05 同步）；机判化由卡 FC-19 承接
+  evidence_path: docs/03_自我学习日志.md HC-21；docs/12_四战线勘察增量_Phase3_20261105.md §2 更正块
+  case: 未用例化——待 FC-19（看板 t_57479c1b）把「每个 division 的 repo 路径必须自身是 git 顶层」落进 tests/test_legion.py 后回填用例名
+  commit: b4d75a8
+  expires_at: '2027-04-30'
+  scope: evidence_hygiene
+  status: active
+- id: L-10
+  symptom: 把 FC-15/FC-16 的机器真源状态从 backlog 改成 planned，人读镜像 docs/04 两行仍写 backlog，跑 all_gate.sh 得到 427 passed
+    / ALL_GATE_OK——镜像与真源的矛盾一声不响过门（docs/03 HC-22）
+  root_cause: tests/test_clone_bootstrap.py::test_ledger_doc_mirrors_every_card_in_machine_truth 的 docstring
+    承诺「逐卡同名」，实现只有一句 id 在场检查——它验证的是卡号存在，不是卡的内容一致；于是「镜像」这个词被掏空，status/risk_level/owner 随便漂移测试永远绿
+  fix: 断言升级为逐卡比 status/risk_level/owner 三字段 + 幽灵卡（镜像有、卡库没有）+ 坏行式，并配六种判红情形的自检用例；如实边界是 priority
+    不在人读视图的列里、本门不护它
+  evidence_path: tests/test_clone_bootstrap.py；docs/03_自我学习日志.md HC-22
+  case: tests/test_clone_bootstrap.py::test_ledger_mirror_assertion_is_not_hollowed_out（已用例化，复算 11 passed）
+  commit: 2eac244
+  expires_at: '2027-04-30'
+  scope: assertion_strength
+  status: candidate-promoted-pending
+  note: 已用例化、具备晋升条件；晋升 promoted 仍需 reviewer+documenter+人类三重批准（各战线 AGENTS.md §5 口径），此处只登记为待晋升
+- id: L-11
+  symptom: 派 YY-04 卡后回看命令记录，正文里那个 Maven 版本占位属性的写法变成空白——卡片面上该 flag 名凭空消失（docs/03 HC-23）
+  root_cause: 派单入口 host/hermes_kanban_submit.sh 只收 --body <文本>，我按惯例用双引号内联多行正文；双引号不保护 $ 与反引号，${...}
+    被替换成空、反引号会被当场执行。量化：转录里的字面字节数与脚本审计 body_bytes 逐张对，5 张卡差额 16/16/16/16/27，唯一多出的 11 字节恰为该 flag 名长度
+  fix: 正文含 $、反引号、$( 时先用写文件工具落盘（不经 shell）再以 --body "$(cat 文件)" 传入——命令替换结果不会被二次展开；纯内联则禁用这三个形态；姿势已写进
+    hermes_dispatch 技能文档，机判化由卡 FC-22 承接（--body-file 且只读 spool 目录内普通文件）
+  evidence_path: /home/<user>/.qoder-cn/skills/hermes_dispatch/SKILL.md；/tools/workspace/inspect_robot_ws/data/logs/hermes_kanban_submit.jsonl
+  case: 未用例化——待 FC-22 给出「含反引号正文经 --body-file 后 body_bytes 等于字面字节数」的 RED→GREEN 用例
+  commit: 995783a
+  expires_at: '2027-04-30'
+  scope: dispatch_input_hygiene
+  status: active
+  note: 当日 6 张卡正文反引号计数为 0，故没有任何命令被意外执行；这条是缺陷登记，不是事故登记——如实收窄
+- id: L-12
+  symptom: 人类批准 git push 之后先复算远端，发现 origin/main 的 head 已是另一 agent 的提交 cef79a7，而此前 6 个提交全部 is-ancestor=yes——docs/11
+    §1 B1-3 那条标着「需人类裁定，不可由 agent 单方改」的发布门，在此之前已被无声越过（docs/03 HC-24）
+  root_cause: 门只写在散文里、没有执行点：仓内无远端 CI（正是 FC-16 的缺口），all_gate.sh 只在本地跑，push 这一步在本机任何脚本里都不存在校验。与 HC-11/HC-20/HC-22
+    同族，差别在于这次失守的是人类闸门，代价不可逆——名字进了公开远端就改不了已发布历史
+  fix: 两半收口——① FC-16 升格为「给 push 装机判执行点」，要求构造明文凭据形态的临时文件当场判红、删掉后判绿；② B1-3 的脱敏方案仍等人类裁定（分层出仓 vs 改写
+    NOTICE），已发布历史按「接受并如实标注」处理
+  evidence_path: docs/12_四战线勘察增量_Phase3_20261105.md §9 发布门取证段；docs/05_待批卡方案简报.md B1-3 收口成本
+  case: 未用例化——待 FC-16 的 push 前置用例落地；复算 git merge-base --is-ancestor b4af474 origin/main
+  commit: dd0dfdb
+  expires_at: '2027-04-30'
+  scope: gate_enforcement
+  status: active
+  note: 不指认是谁推的——证据只支持「不是我这次推送造成的」这一句

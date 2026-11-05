@@ -88,3 +88,34 @@ def daily_trend(conn, days: int = 14, filters: dict | None = None) -> list[dict]
                  FROM tasks t WHERE t.started_at >= date('now', ?)
                  AND length(t.started_at) >= 10{where}
                  GROUP BY d ORDER BY d""", (f"-{days} days", *params))
+
+
+def failure_trend(conn, days: int = 14, filters: dict | None = None) -> dict:
+    """失败趋势数据底座：按天给 tasks/ok/fail，再把失败按 error_type × 天拆开。
+
+    只读聚合、与 `kpi`/`daily_trend` 同一套 `task_scope` 口径——趋势图与总览数字
+    必须对得上，否则「趋势显示失败在涨而 KPI 说没涨」又是一处口径分叉。终态失败
+    的分母口径与 `daily_trend` 一致（含 quota_limited/denied/interrupted）。
+    `by_error_type` 对每类补齐所有出现过的天（缺的那天记 0），方便渲染对齐列。
+    """
+    where, params = task_scope(filters, alias="t")
+    window = f"t.started_at >= date('now', ?) AND length(t.started_at) >= 10{where}"
+    series = fetch_all(
+        conn, f"""SELECT substr(t.started_at,1,10) d, COUNT(*) tasks,
+                 SUM(CASE WHEN t.status='success' THEN 1 ELSE 0 END) ok,
+                 SUM(CASE WHEN t.status IN {TERMINAL_SQL}
+                          AND t.status <> 'success' THEN 1 ELSE 0 END) fail
+                 FROM tasks t WHERE {window}
+                 GROUP BY d ORDER BY d""", (f"-{days} days", *params))
+    fail_rows = fetch_all(
+        conn, f"""SELECT substr(t.started_at,1,10) d,
+                 COALESCE(NULLIF(t.error_type, ''), '(未归类)') et, COUNT(*) n
+                 FROM tasks t WHERE t.status IN {TERMINAL_SQL} AND t.status <> 'success'
+                 AND {window}
+                 GROUP BY d, et""", (f"-{days} days", *params))
+    day_keys = [r["d"] for r in series]
+    by_error: dict[str, dict[str, int]] = {}
+    for fr in fail_rows:
+        col = by_error.setdefault(fr["et"], {d: 0 for d in day_keys})
+        col[fr["d"]] = fr["n"]
+    return {"series": series, "days": day_keys, "by_error_type": by_error}

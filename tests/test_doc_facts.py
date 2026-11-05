@@ -401,26 +401,31 @@ def test_readme_baselines_match_recomputed_commands():
     assert "AGENT_EVAL_OK cases=14 deny=10" in out, out[-400:]
 
 
-def test_readme_passed_count_matches_collected_tests():
-    r"""README 里的 `\d+ passed` 不许是抄来的旧数，必须与实收集条数对账。
+def test_readme_does_not_pass_off_a_stale_test_count():
+    r"""README 不许写死的 `N passed` 基线；要么跟着命令走，要么别报数（钉住 HC-02）。
 
-    2026-11-05 的实测：README 写 `221 passed`（并注明是 2026-11-04 快照），
-    同一天 `pytest tests/ -q` 已经跑到 410。留数不进门禁 = 下一次 `HC-02`，
-    所以这里用 `--collect-only` 取条数对账：它与 `-q` 实跑的 `N passed` 同数
-    （本仓无参数化收集差异，复算 `python3 -m pytest tests/ -q --collect-only 2>&1 | tail -1`）。
+    这条断言本来是「拿 `--collect-only` 的条数与 README 那个数当场对账」
+    （docs/11 §4.1 第 68 行推荐的②）。实测两条否掉它：
+
+    1. **成本**：嵌套一次 pytest 收集要把 `tests/` 全量 import，
+       `python3 -m pytest tests/test_doc_facts.py -q` 从 ~30s 涨到 **459s**——
+       门禁第一原则是每次发布前都重跑得起，慢到没人跑的门禁等于没有门禁。
+    2. **口径**：并发 agent 在同一棵工作树上写用例时，工作树收集数与入库收集数不同
+       （实测定量：入库 `git ls-files 'tests/*.py'` 收集 415，整树 425，
+       差的 10 条来自两个尚未入库的新文件）。README 承诺的是**干净克隆**上的行为，
+       所以任何"当场对账"都必须只数入库文件，否则改一行 README 就把门禁判红。
+
+    于是走 docs/11 §4.1 的①：README 只留复算命令，不留具体数。
+    判据本身仍然可机判——散文里出现 `N passed` 而没有紧跟的命令，就是这条用例的红。
     """
     readme = open(os.path.join(WS, "README.md"), encoding="utf-8").read()
-    claimed = [int(n) for n in re.findall(r"(\d+) passed", readme)]
-    assert claimed, "README 里没有 `N passed` 读数，这条断言在空跑"
-    proc = subprocess.run([sys.executable or "python3", "-m", "pytest", "tests/",
-                           "-q", "--collect-only"],
-                          cwd=WS, capture_output=True, text=True)
-    m = re.search(r"(\d+) tests? collected", proc.stdout)
-    assert m, proc.stdout[-400:] + proc.stderr[-400:]
-    collected = int(m.group(1))
-    assert claimed == [collected], (
-        f"README 的 passed 数 {claimed} 与实收集 {collected} 不符："
-        "用例随卡增长，改 README 而不是改这条断言")
+    assert not re.findall(r"\d+ passed", readme), (
+        "README 又写死了用例条数。门禁的对外承诺是 ALL_GATE_OK 这个符号，"
+        "条数请写命令：python3 -m pytest -q --collect-only "
+        "$(git ls-files 'tests/*.py') | tail -1")
+    assert "ALL_GATE_OK" in readme, "README 丢了唯一的对外承诺符号"
+    assert re.search(r"pytest .*-q", readme), \
+        "README 必须留下用例联的复算命令，不许只留结论"
 
 
 def test_untracked_work_in_progress_does_not_redden_the_gate():
@@ -869,3 +874,48 @@ def test_section_references_point_at_existing_headings():
     assert checked >= 10, (
         f"只核到 {checked} 处章节引用——解析面被改窄，这条断言已在空跑")
     assert bad == [], "章节引用悬空：\n" + "\n".join(sorted(set(bad)))
+
+
+# --------------------------------------------------------------- priority 方向
+def test_priority_direction_docs_templates_and_code_agree():
+    r"""`priority` 的方向只准有一处口径：数字越大越急（钉住 FC-12 的裁定）。
+
+    实测形状：两侧 `select_next` 的排序键都是 `-int(priority)`（降序取卡），
+    三条战线台账也按 100/95/90/85 排急迫度；而规范层的字段表曾写「数字越小越急」、
+    v2 模板注释跟着写「依赖更紧急、数值更小」。文档与模板是 outlier，所以改它们：
+    改代码会把已入库上百张卡的取卡顺序静默反转，那是更大的事故。
+    这条用例把三方对齐钉在位，任何一头单独回退都判红。
+    """
+    from agentops.loop import plan as v1
+    from agentops_hub import plan as v2
+
+    def _card(cid, priority, deps=None, risk="auto"):
+        return {"id": cid, "objective": "t", "inputs": ["i"], "constraints": ["c"],
+                "acceptance": ["a"], "evidence": ["e"], "risk_level": risk,
+                "owner": "engineer", "status": "planned", "approval": "none",
+                "allowed_paths": ["docs/"], "depends_on": deps or [],
+                "priority": priority}
+
+    cards = [_card("T-A", 90), _card("T-B", 10)]
+    assert v1.select_next({"tasks": cards})["id"] == "T-A", "v1 排序方向变了"
+    assert v2.select_next({"tasks": cards})["id"] == "T-A", "v2 排序方向变了"
+
+    schema = open(os.path.join(DOCS, "02-card-schema.md"), encoding="utf-8").read()
+    assert "数字越小越急" not in schema, "规范层又写回「越小越急」——与两侧 plan.py 相反"
+    assert "数字越大越急" in schema, "规范层没写清方向，口径就没有唯一真源"
+    assert "priority(dep) > priority(卡)" in schema, \
+        "§4 的相容约束必须是「前置卡数字严格大于后卡」"
+
+    for rel in ("templates/backlog.example.yaml", "agentops/loop/backlog.example.yaml",
+                "agentops/loop/legion-backlog.yaml"):
+        # 方言别混：templates/ 是 v2 顶层（project:，无 scope），另两份是 v1 顶层
+        # （scope: 必填）。用错加载器会得到 "'scope' is a required property"，
+        # 那是取证姿势错而不是数据错——2026-11-05 实弹踩过。
+        loader = v2 if rel.startswith("templates/") else v1
+        data = loader.load(os.path.join(WS, rel))
+        by_id = {t["id"]: int(t.get("priority", 0)) for t in data["tasks"]}
+        broken = [f"{rel}: {t['id']}(priority={by_id[t['id']]}) 的前置 "
+                  f"{dep}(priority={by_id.get(dep)}) 不比它更急"
+                  for t in data["tasks"] for dep in t.get("depends_on", [])
+                  if by_id.get(dep, 10 ** 6) <= by_id[t["id"]]]
+        assert broken == [], "\n".join(broken)

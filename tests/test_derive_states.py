@@ -436,6 +436,80 @@ def test_reconcile_stale_uses_started_at_for_plan_tasks(tmp_path):
     conn.close()
 
 
+def test_stale_plan_card_from_terminal_session_is_reclassified(tmp_path):
+    """会话已终态、plan 卡还在排队且超期 → 收口成 interrupted（abandoned 口径）。
+
+    这类卡永远等不到消费者：会话 todo 清单不是调度队列，写卡的会话结束后
+    排队卡就是死档，留在 queued 只会污染看板「排队卡口」。
+    """
+    conn = _db(tmp_path)
+    old = norm_ts(time.time() - 10 * 86400)   # 10 天，超过 7 天阈值
+    upsert_task(conn, {"task_id": "plan-dead", "cli": "qoder-plan", "origin": "plan",
+                       "session_id": "s-dead", "status": "queued", "queued_at": old})
+    upsert_session(conn, {"session_key": "qoder-segments:s-dead:r1",
+                          "cli": "qoder-segments", "session_id": "s-dead",
+                          "status": "interrupted"})
+    conn.commit()
+    res = states.reconcile_stale_plan(conn)
+    assert res["tasks"] == 1
+    row = fetch_one(conn, "SELECT status, status_reason FROM tasks "
+                          "WHERE task_id='plan-dead'")
+    assert row["status"] == "interrupted"
+    assert "终态" in row["status_reason"] and "排队" in row["status_reason"]
+    conn.close()
+
+
+def test_reconcile_wires_stale_plan_into_analyze_flow(tmp_path):
+    """analyze/report 走 states.reconcile：plan 死档收口必须挂在总编排里，
+    否则每次刷新看板都还得手动调 reconcile_stale_plan，排队卡口依旧虚高。"""
+    conn = _db(tmp_path)
+    old = norm_ts(time.time() - 10 * 86400)
+    upsert_task(conn, {"task_id": "plan-dead", "cli": "qoder-plan", "origin": "plan",
+                       "session_id": "s-dead", "status": "queued", "queued_at": old})
+    upsert_session(conn, {"session_key": "qoder-segments:s-dead:r1", "cli": "qoder-segments",
+                          "session_id": "s-dead", "status": "failed"})
+    conn.commit()
+    res = states.reconcile(conn)
+    assert res["stale_plan"]["tasks"] == 1
+    assert fetch_one(conn, "SELECT status FROM tasks WHERE task_id='plan-dead'") \
+        ["status"] == "interrupted"
+    conn.close()
+
+
+def test_stale_plan_protects_cards_of_live_sessions_and_recent_ones(tmp_path):
+    """保活四种：会话未终态（running）、会话查无此形、卡排队未满 7 天、非 plan 来源。"""
+    conn = _db(tmp_path)
+    old = norm_ts(time.time() - 10 * 86400)
+    fresh = norm_ts(time.time() - 86400)
+    # 1) 会话还在跑：卡可能马上被自己领走
+    upsert_task(conn, {"task_id": "plan-live", "cli": "qoder-plan", "origin": "plan",
+                       "session_id": "s-live", "status": "queued", "queued_at": old})
+    upsert_session(conn, {"session_key": "qoder-segments:s-live:r1", "cli": "qoder-segments",
+                          "session_id": "s-live", "status": "running"})
+    # 2) 会话没有行：无从确认它不会回来
+    upsert_task(conn, {"task_id": "plan-ghost", "cli": "qoder-plan", "origin": "plan",
+                       "session_id": "s-ghost", "status": "queued", "queued_at": old})
+    # 3) 会话终态但卡只排了 1 天：没到阈值
+    upsert_task(conn, {"task_id": "plan-new", "cli": "qoder-plan", "origin": "plan",
+                       "session_id": "s-dead2", "status": "queued", "queued_at": fresh})
+    upsert_session(conn, {"session_key": "qoder-segments:s-dead2:r1",
+                          "cli": "qoder-segments", "session_id": "s-dead2",
+                          "status": "success"})
+    # 4) 超期且会话终态，但 origin 是事件流（turn）：不在本手范围
+    upsert_task(conn, {"task_id": "turn-old", "cli": "qoder-cn", "origin": None,
+                       "session_id": "s-dead3", "status": "queued", "queued_at": old})
+    upsert_session(conn, {"session_key": "qoder-segments:s-dead3:r1",
+                          "cli": "qoder-segments", "session_id": "s-dead3",
+                          "status": "failed"})
+    conn.commit()
+    res = states.reconcile_stale_plan(conn)
+    assert res["tasks"] == 0
+    for tid in ("plan-live", "plan-ghost", "plan-new", "turn-old"):
+        assert fetch_one(conn, "SELECT status FROM tasks WHERE task_id=?", (tid,)) \
+            ["status"] == "queued"
+    conn.close()
+
+
 def test_backfill_projects_joins_plan_and_turn_rows(tmp_path):
     conn = _db(tmp_path)
     # plan 卡的 session_key 是 qoder-cn:<sid>，segments 会话是 qoder-cn:<sid>:<run>，

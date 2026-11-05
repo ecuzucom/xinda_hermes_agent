@@ -156,9 +156,10 @@ python3 -m agentops.loop.plan --file agentops/loop/legion-backlog.yaml --check
 #    - `scripts/all_gate.sh` 头注释「四联」→「五联」，并把五联清单写进注释本身
 #    - README 的 `hermes_dispatch/`「cron 模板」宣称更正：该目录只有 profiles/ 三档，
 #      排程真值表在 docs/01_军团调度协议.md、配置模板在 scripts/hermes_config.example.yaml
-#    - README 的 `N passed` 纳入禁用例面：
-#      `tests/test_doc_facts.py::test_readme_passed_count_matches_collected_tests`
-#      拿 `pytest --collect-only` 的收集条数与 README 那个数当场对账（本文件 §4.1 第 68 行推荐的②）
+#    - README 的 `N passed` 禁用例面收口（本文件 §4.1 第 68 行，② 实施后实测否决 → 走 ①）：
+#      `tests/test_doc_facts.py::test_readme_does_not_pass_off_a_stale_test_count`
+#      断言 README 散文里不出现硬编码条数，且必须留下 `pytest -q --collect-only` 复算命令
+#      （② 的当场对账把门禁拖到 459s，且对整树收集数会把并发在制品算进干净克隆的承诺里）
 #    ⚠ 就地更正本文的一处口误：safe_commit.sh **不跑** secret_scan，它只做
 #      「暂存区里有非本卡路径就警告」+ 强制显式 pathspec（HC-01）。
 #      脱敏门是 all_gate 的第一联，提交前得自己跑（复算 `grep -n secret scripts/safe_commit.sh` → 无匹配）。
@@ -581,7 +582,7 @@ dry-run 记录不得回流为候选（自喂闭环会让系统越来越自信而
 
 | README 位置 | 宣称 | 实测 | 裁定动作 |
 |---|---|---|---|
-| 第 68 行 | `238 passed, 1 skipped`（原写 `218`，本文写作期间已被并发同步为 238；仍标"2026-11-04 快照，以 pytest 实跑为准"） | `python3 -m pytest tests/ -q` → `238 passed, 1 skipped`（skip=`CONTRIBUTING.md 尚未落地`）；**而 `tests/test_doc_facts.py` 的判据 token 里没有 passed 数**（复算：`grep -c "passed" tests/test_doc_facts.py` → `0`） | 数已对上一时点，但**无人守**：下一次加卡就漂。二选一：① 删掉具体数只留两条命令；②（推荐，符合 ADR-0006）把 `r"\d+ passed"` 纳入 `test_readme_baselines_match_recomputed_commands` 的断言面，与 `pytest --collect-only -q` 末行数对账。留数不进门禁 = 下一次 `HC-02` |
+| 第 68 行 | `238 passed, 1 skipped`（原写 `218`，本文写作期间已被并发同步为 238；仍标"2026-11-04 快照，以 pytest 实跑为准"） | `python3 -m pytest tests/ -q` → `238 passed, 1 skipped`（skip=`CONTRIBUTING.md 尚未落地`）；**而 `tests/test_doc_facts.py` 的判据 token 里没有 passed 数**（复算：`grep -c "passed" tests/test_doc_facts.py` → `0`） | 数已对上一时点，但**无人守**：下一次加卡就漂。二选一：① 删掉具体数只留两条命令；②（推荐，符合 ADR-0006）把 `r"\d+ passed"` 纳入 `test_readme_baselines_match_recomputed_commands` 的断言面，与 `pytest --collect-only -q` 末行数对账。留数不进门禁 = 下一次 `HC-02`。**⚠ 2026-11-05 实施回执**：② 先按字面落地过，两条实测把它否掉——(a) 该断言嵌套跑一次 `pytest --collect-only`（全量 import `tests/`）把 `test_doc_facts.py` 从 ~30s 拖到 **459s**，慢到没人重跑的门禁等于没有门禁；(b) 对账口径必须是**入库文件**（定量：`git ls-files 'tests/*.py'` 收集 415，整树 425，差的 10 条来自并发 agent 尚未入库的在制品），否则 README 一碰就假红。故最终走 ①：README 只留 `--collect-only` 复算命令、不留具体数，判据改为可机判的 `tests/test_doc_facts.py::test_readme_does_not_pass_off_a_stale_test_count`（散文里出现硬编码 `N passed` 即红）。 |
 | 第 63 行 | 「脚本头注释写四联是旧数」 | `head -3 scripts/all_gate.sh` 仍写「四联」，实际 5 步 | 改 `all_gate.sh` 头注释为「五联」（这是**注释与实现漂移**，不是判据漂移；`test_referenced_scripts_exist_in_this_repo` 管不到它） |
 | 第 50 行 | `hermes_dispatch/  # cron 模板 + profile ACL（…三档）` | `git ls-files hermes_dispatch` 只有 `profiles/{engineer,reviewer,readonly}.yaml`——**没有任何 cron 模板**。真实模板在 `systemd/*.{service,timer}` + `bin/install-timers`，cron 提示词档在记录层 `docs/01_军团调度协议.md` §「v1 战役档的最小接入」 | 要么补 `hermes_dispatch/cron/` 模板（连同下面 §4.1.1 的超售修正），要么把该行改成「profile ACL + 指向 `systemd/` 与 `docs/01_军团调度协议.md`」。**当前状态 = 幽灵承诺**（`HC-11` 同族，只是 doc_facts 只查 `scripts/*` 存在性，查不到"目录里有什么"） |
 | 第 12 行 | 「hermes cron 每工作日 tick 推进 **≤2 卡**」 | 提示词档/tick 脚本档是**每 tick ≤1 张**（`docs/01` 不变式 2；`scripts/agent_loop_tick.py` 顶部边界"每 tick 最多建一张卡"）；"≤2 卡"是中枢 `--max-cards 2` 的口径（`docs/04` §3 第 2 条） | 两条链的口径必须分开写。建议原文改为「tick 每工作日每战线 ≤1 卡；中枢 `--all --max-cards 2` 每项目每轮 ≤2 卡」 |

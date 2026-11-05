@@ -28,6 +28,8 @@ SCHEMA = os.path.join(paths.WS, "agentops", "schemas", "backlog.json")
 
 STATUSES = ("backlog", "planned", "in_progress", "review", "done", "blocked")
 RISK_ORDER = {"auto": 0, "confirm": 1, "human": 2}
+# human 卡离开队列（开工/评审/收口）就必须带真签字锚点；backlog/planned 允许待批。
+HUMAN_SIGNED_OFF_STATES = ("in_progress", "review", "done")
 REQUIRED_FIELDS = ("objective", "inputs", "constraints", "acceptance", "evidence")
 TRANSITIONS = {
     "backlog": {"planned", "blocked"},
@@ -64,9 +66,14 @@ def validate(data):
             raise ValueError(f"{task['id']} 依赖不存在: {missing}")
         if task["risk_level"] == "human" and not task["approval"].strip():
             raise ValueError(f"{task['id']} 是 human 级，approval 不能为空")
-        if task["status"] == "done" and task["risk_level"] == "human" \
+        # 判据是「有没有真锚点」而非「有没有写字」：none / pending_* 这类占位串
+        # 非空，若只查空串等于机器可以给自己发空批文把 human 卡推上工。
+        if task["risk_level"] == "human" \
+                and task["status"] in HUMAN_SIGNED_OFF_STATES \
                 and "signoff" not in task["approval"]:
-            raise ValueError(f"{task['id']} 已完成但审批锚点不是 signoff")
+            raise ValueError(
+                f"{task['id']} 是 human 级且已进到 {task['status']}，"
+                "approval 必须带 signoff 锚点——机器没有替人签字的资格")
     _assert_acyclic(tasks)
     return True
 
@@ -214,6 +221,16 @@ def set_status(path, task_id, new_status, note=""):
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         fh.writelines(lines)
+    try:
+        # 落地前回读校验：状态机合法不代表契约还成立（human 卡没有 signoff 就是不合格），
+        # 写坏了要让整次 --set 当场失败并回滚，而不是留一份让下游每个读者都硬失败的台账。
+        load(tmp)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
     os.replace(tmp, path)
     return current, new_status
 

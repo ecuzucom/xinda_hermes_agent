@@ -5,7 +5,8 @@
 #   * allowed_paths 让越权改动被 guard 直接拒收（超范围即不合并）；
 #   * acceptance 是门禁判 PASS 的口径，禁止 agent 自称通过；
 #   * evidence 必须可复算，三态 PASS/FAIL/NOT_RUN，不许留空。
-# 约定：卡 priority 必须严格大于其每个 depends_on 项的 priority（依赖更紧急、数值更小）。
+# 约定：前置卡 priority 必须严格大于依赖它的后卡（数字越大越急；两侧 select_next 都是降序取卡，
+#       复算 python3 -m pytest tests/test_doc_facts.py::test_priority_direction_docs_templates_and_code_agree -q）。
 # 校验：PYTHONPATH=. python3 -m agentops_hub.plan --file <本文件> --check
 version: "1.0"
 updated: "2026-01-01"
@@ -19,7 +20,7 @@ tasks:
     risk_level: auto
     owner: agentops-loop
     approval: auto
-    priority: 0
+    priority: 9
     depends_on: []
     lane: local
     inputs:
@@ -48,7 +49,7 @@ tasks:
     risk_level: confirm
     owner: agentops-loop
     approval: human_first
-    priority: 1
+    priority: 5
     depends_on: [T-DEMO-DOC-001]
     lane: local
     inputs:
@@ -75,7 +76,7 @@ tasks:
     risk_level: human
     owner: hermes
     approval: human required
-    priority: 0
+    priority: 7
     depends_on: []
     lane: local
     inputs:

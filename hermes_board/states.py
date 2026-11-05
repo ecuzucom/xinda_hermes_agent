@@ -24,6 +24,8 @@ from .util import norm_ts, now_iso
 
 # 超过这个分钟数没有新事件、又探不到存活进程，就认为运行态已经僵死
 STALE_AFTER_MIN = 120
+# plan 排队卡在其会话终态后滞留超过这个天数，收口成 interrupted
+STALE_PLAN_AFTER_DAYS = 7
 # 同一入参重复到第几次算「无效功」（3 次里前两次可能是合理的重试）
 REPEAT_WASTE_AT = 3
 # 参与结果相关性判定的工具类别：只有改动型调用能决定结局，读取型不算
@@ -160,6 +162,39 @@ def reconcile_stale(conn, stale_minutes: int = STALE_AFTER_MIN) -> dict:
                      "WHERE session_key=?", (stamp, r["session_key"]))
         out["sessions"] += 1
     return out
+
+
+def reconcile_stale_plan(conn, stale_days: int = STALE_PLAN_AFTER_DAYS) -> dict:
+    """把「所属会话已终态、却还挂在排队里」的 plan 卡收口成 interrupted。
+
+    规划清单不是调度队列：写卡的会话一结束，其 pending 卡就永远没有消费者，
+    留在 queued 只会让看板「排队卡口」堆满死档。保守口径三条：
+    1. 只有能对齐到**终态会话**（同 session_id 的 sessions 行已是终态）才收口——
+       会话无行、或会话还在跑/等人工，都不动（无从确认它不会回来领卡）；
+    2. 时间基准用 queued_at（plan 卡= biz.begin_at），缺失（NULL/空串）不判；
+    3. 只动 origin='plan'：事件流侧的 queued 语义不同，不在本手范围。
+    """
+    cutoff = norm_ts(time.time() - stale_days * 86400)
+    placeholders = ",".join("?" * len(errors.TERMINAL_STATUSES))
+    reason = f"所属会话已终态，排队超 {stale_days} 天无进展，改判 abandoned"
+    stamp = now_iso()
+    n = 0
+    rows = fetch_all(
+        conn,
+        f"""SELECT t.task_id FROM tasks t
+            WHERE t.origin='plan' AND t.status='queued'
+              AND NULLIF(t.queued_at, '') IS NOT NULL
+              AND t.queued_at < ?
+              AND EXISTS (SELECT 1 FROM sessions s
+                          WHERE s.session_id = t.session_id
+                            AND s.status IN ({placeholders}))""",
+        (cutoff, *errors.TERMINAL_STATUSES))
+    for r in rows:
+        conn.execute("UPDATE tasks SET status='interrupted', status_reason=?, "
+                     "needs_human=0, updated_at=? WHERE task_id=?",
+                     (reason, stamp, r["task_id"]))
+        n += 1
+    return {"tasks": n}
 
 
 def rollup(conn) -> dict:
@@ -379,7 +414,8 @@ def anomalies(conn, filters: dict | None = None, limit: int = 20) -> dict:
 def reconcile(conn, stale_minutes: int = STALE_AFTER_MIN) -> dict:
     """一轮状态收口（采集之后、出报告之前调用）。"""
     stats = {"projects_backfilled": backfill_projects(conn),
-             "stale": reconcile_stale(conn, stale_minutes)}
+             "stale": reconcile_stale(conn, stale_minutes),
+             "stale_plan": reconcile_stale_plan(conn)}
     stats.update({"repeat_" + k: v for k, v in mark_repeats(conn).items()})
     stats["related_marked"] = mark_related(conn)
     stats["rollup"] = rollup(conn)

@@ -5,6 +5,7 @@
   ingest    采集：解析各套 CLI 会话/事件流/任务清单 → 落库（增量）
   analyze   状态收口 + 归因 + 经验提炼（基于已落库数据）
   kpi       终端打印核心指标
+  trend     终端打印失败趋势可视化（按天×错误类型）
   report    生成 Markdown/JSON 报告
   export    导出表数据为 CSV
   serve     启动本地只读 Web 看板
@@ -66,6 +67,9 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("analyze", help="归因 + 经验提炼")
     p = sub.add_parser("kpi", help="打印核心指标")
     _add_filter_args(p)
+    p = sub.add_parser("trend", help="打印失败趋势可视化")
+    _add_filter_args(p)
+    p.add_argument("--days", type=int, default=14, help="统计最近 N 天（默认 14）")
     p = sub.add_parser("report", help="生成报告")
     _add_filter_args(p)
     p.add_argument("--out", default=str(Path(DEFAULT_DB).parent / "reports"))
@@ -73,7 +77,9 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("export", help="导出 CSV 到 stdout")
     p.add_argument("--table", required=True,
                    choices=["sessions", "tasks", "tool_calls", "model_calls",
-                            "events", "issues", "lessons"])
+                            "events", "issues", "lessons", "trend"])
+    p.add_argument("--days", type=int, default=14, help="仅 --table trend：统计最近 N 天")
+    _add_filter_args(p)
     p = sub.add_parser("serve", help="本地只读 Web 看板")
     p.add_argument("--port", type=int, default=8788)
     p.add_argument("--host", default="127.0.0.1")
@@ -103,13 +109,24 @@ def main(argv: list[str] | None = None) -> int:
         print(dumps(refresh(conn)))
     elif args.cmd == "kpi":
         print(dumps(kpi(conn, _filters_from(args))))
+    elif args.cmd == "trend":
+        from .kpi import failure_trend
+        from .report import render_trend_chart
+        print(render_trend_chart(
+            failure_trend(conn, args.days, _filters_from(args))))
     elif args.cmd == "report":
         refresh(conn)
         paths = generate(conn, Path(args.out), tuple(_split_clis(args.format)),
                          filters=_filters_from(args))
         print(dumps([str(p) for p in paths]))
     elif args.cmd == "export":
-        sys.stdout.write(to_csv(conn, args.table))
+        if args.table == "trend":
+            from .kpi import failure_trend
+            from .report import trend_csv
+            sys.stdout.write(trend_csv(
+                failure_trend(conn, args.days, _filters_from(args))))
+        else:
+            sys.stdout.write(to_csv(conn, args.table))
     conn.close()
     return 0
 

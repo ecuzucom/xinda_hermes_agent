@@ -58,7 +58,7 @@
 | `risk_level` | `auto/confirm/human` | 这次改动的不可逆程度 | 决定机器有没有资格自动合 |
 | `owner` | string | 谁对这张卡负责（角色名，见 04） | 没有 owner 的卡等于没人对被驳回负责 |
 | `approval` | string | 签字口径 | `human` 级卡此项为空直接校验失败（见 §5） |
-| `priority` | int 0..9 | 数字越小越急 | 见 §4 的依赖约束 |
+| `priority` | int 0..9 | 数字越大越急（两侧 `plan.select_next` 都按降序取卡） | 见 §4 的依赖约束；方向由 `test_priority_direction_docs_templates_and_code_agree` 钉住 |
 | `depends_on` | array | 前置卡 id | 前置未 done 就不许开工；引用不存在的 id 报错；成环报错 |
 | `inputs` | array ≥1 | 开工前要读的东西（只读） | 缺这条 agent 会自己去满仓库翻，容易碰到凭据 |
 | `constraints` | array ≥1 | 禁止事项 + 只能做的事 | 白名单动作枚举（见 03-R3），不写"别乱改" |
@@ -101,10 +101,18 @@ backlog → planned → in_progress → review → done
 
 ## 4. `priority` 与 `depends_on` 的相容约束
 
-约定：**前置卡必须比后卡更急**，即 `priority(卡) > priority(dep)`。
-`plan.select_next` 的排序是「风险升序 → 优先级降序 → id」，如果不满足该约束，
-会出现"前置还没做完但排在后面"的假象，排查代价高。首批卡建议直接用
-`priority: 0`（地基）、`1`（边界显形）、`5`（补测/沉淀）三档。
+约定：**前置卡必须比后卡更急**，即 `priority(dep) > priority(卡)`（数字越大越急）。
+`plan.select_next` 的排序是「风险升序 → 优先级降序 → id」，两侧实现同键（v1
+`agentops/loop/plan.py`、v2 `agentops_hub/plan.py` 都是 `-int(priority)`）；
+如果不满足该约束，会出现"前置还没做完但排在后面"的假象，排查代价高。
+首批卡建议直接用 `priority: 9`（地基）、`5`（边界显形）、`1`（补测/沉淀）三档。
+
+方向不是笔误之争，是有过实弹的：本节曾写「越小越急」、v2 模板注释写
+「依赖更紧急、数值更小」，而两条链的代码与三条战线的现网台账（100/95/90/85 递减排急迫度）
+都是「越大越先取」。裁定取代码与数据为准、改文档与模板 —— 反过来改代码会把已入库
+上百张卡的取卡顺序静默反转。三方对齐由
+`tests/test_doc_facts.py::test_priority_direction_docs_templates_and_code_agree` 钉住，
+任何一头单独回退即判红（框架卡 `FC-12`）。
 
 ## 5. `risk_level` 三档
 

@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from . import errors, states
-from .kpi import daily_trend, kpi
+from .kpi import daily_trend, failure_trend, kpi
 from .issues import analyze as analyze_issues
 from .lessons import extract as extract_lessons
 from .lessons import strategy_stats
@@ -31,6 +31,7 @@ def build_summary(conn, filters: dict | None = None) -> dict:
         "generated_at": now_iso(),
         "kpi": kpi(conn, filters),
         "trend": daily_trend(conn, filters=filters),
+        "failure_trend": failure_trend(conn, filters=filters),
         # states 的三个只读出口：没有它们，八态收口算出的浪费点与排队卡口就停在库里
         "states": {
             "rollup": states.rollup(conn),
@@ -48,11 +49,43 @@ def build_summary(conn, filters: dict | None = None) -> dict:
             conn, "SELECT kind, pattern, recommended_cli, recommended_model, "
                   "confidence, status FROM lessons "
                   "ORDER BY confidence DESC LIMIT 30"),
+        "lessons_recent": fetch_all(
+            conn, "SELECT kind, pattern, recommended_cli, recommended_model, "
+                  "confidence, status FROM lessons "
+                  "ORDER BY COALESCE(updated_at, created_at) DESC LIMIT 10"),
         "sessions_recent": fetch_all(
             conn, "SELECT session_key, cli, project, model, started_at, ended_at, "
                   "status, message_count, tool_call_count FROM sessions "
                   "ORDER BY started_at DESC LIMIT 20"),
     }
+
+
+def render_trend_chart(trend: dict, width: int = 40, bar: str = "█",
+                       empty_char: str = "·") -> str:
+    """把 `failure_trend` 的数据渲染成 ASCII 失败趋势图（纯函数，不读库）。
+
+    每天一行柱：失败量最大的天撑满 `width`，其余按比例缩放，一眼看出失败在哪天
+    抬头；末尾附 error_type × 天 的分类矩阵（按总量降序）。空输入返回占位串而不崩。
+    """
+    series = trend.get("series") or []
+    days = trend.get("days") or []
+    by_error = trend.get("by_error_type") or {}
+    if not series:
+        return "失败趋势：时间窗内无任务，暂无可显示的数据。"
+    max_fail = max((r["fail"] for r in series), default=0)
+    lines = ["失败趋势（█=当日失败量，柱长按峰值等比缩放）："]
+    for r in series:
+        n = round(r["fail"] / max_fail * width) if max_fail else 0
+        barstr = (bar * n) if n else (empty_char if r["fail"] == 0 else bar)
+        lines.append(f"{r['d']} |{barstr}| fail={r['fail']} ok={r['ok']} tasks={r['tasks']}")
+    if by_error:
+        lines += ["", "失败分类趋势（error_type × 天）："]
+        cols = "  ".join(d[5:] or d for d in days)
+        lines.append(f"{'error_type'.ljust(20)} {cols}")
+        for et in sorted(by_error, key=lambda k: -sum(by_error[k].values())):
+            counts = "  ".join(str(by_error[et].get(d, 0)) for d in days)
+            lines.append(f"{et[:20].ljust(20)} {counts}")
+    return "\n".join(lines)
 
 
 def to_markdown(summary: dict) -> str:
@@ -119,6 +152,8 @@ def to_markdown(summary: dict) -> str:
     lines += ["", "## 每日趋势"]
     for r in summary["trend"]:
         lines.append(f"- {r['d']}: {r['tasks']} 任务 / 成功 {r['ok']} / 失败 {r['fail']}")
+    lines += ["", "## 失败趋势可视化", "",
+              render_trend_chart(summary.get("failure_trend") or {})]
     return "\n".join(lines) + "\n"
 
 
@@ -135,6 +170,25 @@ def to_csv(conn, table: str) -> str:
         for r in rows:
             writer.writerow({k2: scrub_paths(str(v)) if isinstance(v, str) else v
                              for k2, v in r.items()})
+    return buf.getvalue()
+
+
+def trend_csv(trend: dict) -> str:
+    """把 `failure_trend` 数据渲染成宽表 CSV（纯函数）：每天一行，
+    列为 `date,tasks,ok,fail,<error_type>...`，error_type 列按名稳定排序。
+
+    宽表保证每行列数一致（下游 csv.DictReader 对列数不齐很脆）；当天无该类失败补 0；
+    空数据只出基础四列表头。与看板 failure_trend 同一口径，导出数字可对账。
+    """
+    series = trend.get("series") or []
+    by_et = trend.get("by_error_type") or {}
+    ets = sorted(by_et)
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["date", "tasks", "ok", "fail", *ets])
+    for r in series:
+        writer.writerow([r["d"], r["tasks"], r["ok"], r["fail"],
+                         *[by_et[e].get(r["d"], 0) for e in ets]])
     return buf.getvalue()
 
 

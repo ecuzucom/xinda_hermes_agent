@@ -116,3 +116,32 @@ def test_check_all_surfaces_dialect_hint(hub_env, repo, capsys):
     out = capsys.readouterr().out
     assert "FAIL demo backlog" in out, out
     assert "02-card-schema.md" in out, out
+
+# ------------------------------------------- v2 与 v1 同口径：human 卡要真签字
+#
+# v2 原本只查「approval 非空」，且 done 状态连 signoff 都不要求——占位串（`none`、
+# `pending_reviewer_and_human`，2026-11-05 在 XD-04 / YY-02 上实测存在）就能充当
+# 「人已批准」。判据应当是锚点在不在，不是字在不在。
+
+def test_human_placeholder_approval_cannot_start_work(hub_env, tmp_path):
+    tasks = [_task("T-X", risk="human", status="planned")]
+    tasks[0]["approval"] = "none"
+    path = _backlog(tmp_path, tasks)
+    with pytest.raises(ValueError, match="signoff"):
+        plan.set_status(path, "T-X", "in_progress")
+    assert "in_progress" not in util.read_text(path)
+
+
+def test_human_card_with_signoff_starts(hub_env, tmp_path):
+    tasks = [_task("T-X", risk="human", status="planned")]
+    tasks[0]["approval"] = "signoff 2026-11-05 用户批准：只动 docs"
+    path = _backlog(tmp_path, tasks)
+    assert plan.set_status(path, "T-X", "in_progress") == ("planned", "in_progress")
+
+
+def test_human_done_still_needs_signoff(hub_env, tmp_path):
+    tasks = [_task("T-X", risk="human", status="review")]
+    tasks[0]["approval"] = "pending_reviewer_and_human"
+    path = _backlog(tmp_path, tasks)
+    with pytest.raises(ValueError, match="signoff"):
+        plan.set_status(path, "T-X", "done", note="收口")
