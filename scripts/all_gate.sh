@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 本仓四联门禁：一条命令复算全部合格判据（push/发布前必跑）
+# 本仓五联门禁：一条命令复算全部合格判据（push/发布前必跑）
+# 五联 = secret_scan → pytest → agentops.evals.run(v1) → legion_check → legion_preflight
 set -uo pipefail
 cd "$(dirname "$0")/.."
 rc=0

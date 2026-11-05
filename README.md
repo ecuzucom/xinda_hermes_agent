@@ -9,7 +9,10 @@
 Agent 主导开发三大顽疾（来自 26MB 会话事件审计的量化结论）：
 1. **协议类失败**（45.7%）→ 任务卡带 `allowed_paths`，越界即红，守卫机判；
 2. **教训不沉淀**（同类 bug 反复发生）→ `lessons.yaml` 只收「已被回归用例钉住」的教训，带 `expires_at` 强制复核；
-3. **自我进化无节奏** → hermes cron 每工作日 tick 推进 ≤2 卡，周日 sleep-time 复盘批量收 lesson。
+3. **自我进化无节奏** → hermes cron 每工作日 tick 推进卡片，周日 sleep-time 复盘批量收 lesson。
+   当下有**两条互不知情的调度链**，配额不是一回事：kanban 链每 tick ≤1 张、中枢链每轮 ≤2 张
+   （`loop --max-cards 2`）。名义日派发量因此超过编制配额（≤3 并行 + 单写者），
+   这条治理卡在框架卡库登记为 `FC-11`，口径见 `docs/01_军团调度协议.md`。
 
 ## 先读哪几页
 
@@ -47,7 +50,8 @@ gate/                # 派单/合入门禁的脚本侧实现（规则原文在 d
 policies/ schemas/ templates/ examples/   # 机判策略、卡库 JSON Schema、脱敏模板、可跑样例战线
 registry.legion.yaml # 战线登记（入库真源，3 个 division）；projects.yaml 是本机接线，不入库
 scripts/             # 门禁与运维（all_gate / legion_check / legion_preflight / secret_scan / safe_commit）
-hermes_dispatch/     # cron 模板 + profile ACL（engineer/reviewer/readonly 三档）
+hermes_dispatch/     # profile ACL（engineer/reviewer/readonly 三档）。注意这里**没有** cron 模板：
+                     #   排程真值表在 docs/01_军团调度协议.md（记录层），配置模板在 scripts/hermes_config.example.yaml
 docs/                # 规范层 01~07 + 09-glossary + adr/；记录层 00_~10_（续号会涨，见 docs/README.md §1）
 ```
 
@@ -59,15 +63,16 @@ docs/                # 规范层 01~07 + 09-glossary + adr/；记录层 00_~10_�
 bash scripts/all_gate.sh        # → ALL_GATE_OK
 ```
 
-它串起五步（脚本头注释写「四联」是旧数，以 `cat scripts/all_gate.sh` 为准）：
+它串起五步（`cat scripts/all_gate.sh` 为准）：
 `secret_scan` → `pytest tests/`（含 v2 golden 评测）→ `agentops.evals.run`（v1）
-→ `legion_check` → `legion_preflight`。干净克隆上的实测基线（2026-11-04）：
+→ `legion_check` → `legion_preflight`。干净克隆上的实测基线（2026-11-05）：
 
 ```
 SECRET_SCAN_OK
-221 passed, 1 skipped            # 干净克隆实跑（含 tests/test_doc_facts.py 文档事实对账 12 条）；
-                                 # 用例随卡增长，此数是 2026-11-04 快照，以 pytest 实跑输出为准。
-                                 # 未提交的工作树会更多（当日在途改动都算进去），别拿它当基线
+421 passed                       # 含 tests/test_doc_facts.py 的文档事实对账；用例随卡增长，
+                                 # 但这个数**不是抄来的**：test_readme_passed_count_matches_collected_tests
+                                 # 拿 pytest --collect-only 的收集条数与它当场对账，写旧数即判红（钉住 HC-02）。
+                                 # skip 已归零——CONTRIBUTING.md / SECURITY.md 落地后那条「尚未落地」的 skip 转 pass。
 AGENT_EVAL_OK cases=14 deny=10   # v1 守卫评测
 EVALS_OK total=12 deny=9         # v2 golden（agentops_hub.evals，经 tests/test_evals.py 跑）
 LEGION_OK divisions=3 drift=0

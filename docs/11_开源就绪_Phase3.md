@@ -152,11 +152,18 @@ bash scripts/all_gate.sh                                  # → ALL_GATE_OK（23
 # 3) ✅ 已完成：台账镜像一致（FC-06 引入的用例）
 python3 -m agentops.loop.plan --file agentops/loop/legion-backlog.yaml --check
 #    → 若报「台账视图缺少卡」，改 docs/04_军团台账.md 与 legion-backlog.yaml 对齐，不要改用例
-# 4) ⬜ 唯一剩余动作：先读一遍 §4.1 表里仍过期的三行（all_gate 头注释「四联」、
-#    README 的 hermes_dispatch「cron 模板」宣称、README passed 数未进门禁用例面），
-#    能同批修完就同批提交；然后一次性提交，提交前必过 safe_commit
-bash scripts/safe_commit.sh                               # 内部先跑 secret_scan 再提交
-# 5) ⬜ 复算 baseline 落在哪个 SHA：git rev-parse HEAD（后续发布只认这个 SHA）
+# 4) ✅ 已完成（2026-11-05）：§4.1 表里那三行过期项同批修完并提交
+#    - `scripts/all_gate.sh` 头注释「四联」→「五联」，并把五联清单写进注释本身
+#    - README 的 `hermes_dispatch/`「cron 模板」宣称更正：该目录只有 profiles/ 三档，
+#      排程真值表在 docs/01_军团调度协议.md、配置模板在 scripts/hermes_config.example.yaml
+#    - README 的 `N passed` 纳入禁用例面：
+#      `tests/test_doc_facts.py::test_readme_passed_count_matches_collected_tests`
+#      拿 `pytest --collect-only` 的收集条数与 README 那个数当场对账（本文件 §4.1 第 68 行推荐的②）
+#    ⚠ 就地更正本文的一处口误：safe_commit.sh **不跑** secret_scan，它只做
+#      「暂存区里有非本卡路径就警告」+ 强制显式 pathspec（HC-01）。
+#      脱敏门是 all_gate 的第一联，提交前得自己跑（复算 `grep -n secret scripts/safe_commit.sh` → 无匹配）。
+bash scripts/safe_commit.sh -m "<msg>" -- <显式路径>       # 禁止裸 commit / add -A
+# 5) ✅ 复算 baseline 落在哪个 SHA：git rev-parse HEAD（后续发布只认这个 SHA）
 git status --porcelain                                    # 必须为空才算"干净树上的绿"
 ```
 

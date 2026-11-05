@@ -401,6 +401,28 @@ def test_readme_baselines_match_recomputed_commands():
     assert "AGENT_EVAL_OK cases=14 deny=10" in out, out[-400:]
 
 
+def test_readme_passed_count_matches_collected_tests():
+    r"""README 里的 `\d+ passed` 不许是抄来的旧数，必须与实收集条数对账。
+
+    2026-11-05 的实测：README 写 `221 passed`（并注明是 2026-11-04 快照），
+    同一天 `pytest tests/ -q` 已经跑到 410。留数不进门禁 = 下一次 `HC-02`，
+    所以这里用 `--collect-only` 取条数对账：它与 `-q` 实跑的 `N passed` 同数
+    （本仓无参数化收集差异，复算 `python3 -m pytest tests/ -q --collect-only 2>&1 | tail -1`）。
+    """
+    readme = open(os.path.join(WS, "README.md"), encoding="utf-8").read()
+    claimed = [int(n) for n in re.findall(r"(\d+) passed", readme)]
+    assert claimed, "README 里没有 `N passed` 读数，这条断言在空跑"
+    proc = subprocess.run([sys.executable or "python3", "-m", "pytest", "tests/",
+                           "-q", "--collect-only"],
+                          cwd=WS, capture_output=True, text=True)
+    m = re.search(r"(\d+) tests? collected", proc.stdout)
+    assert m, proc.stdout[-400:] + proc.stderr[-400:]
+    collected = int(m.group(1))
+    assert claimed == [collected], (
+        f"README 的 passed 数 {claimed} 与实收集 {collected} 不符："
+        "用例随卡增长，改 README 而不是改这条断言")
+
+
 def test_untracked_work_in_progress_does_not_redden_the_gate():
     """扫描范围收到入库文件——未跟踪的在制品不该把共享工作区的门禁判红。
 
