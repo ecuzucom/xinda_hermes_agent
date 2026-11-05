@@ -371,17 +371,21 @@ tasks:
     inputs:
       - scripts/all_gate.sh（secret_scan → pytest 425 → v1 evals → legion_check → legion_preflight）
       - docs/11_开源就绪_Phase3.md
+      - "新增实弹理由（2026-11-05 派单之后发生，见 docs/03 HC-24）：人类批准 push 后复算远端，origin/main 的 head 已是另一 agent 的提交 cef79a7，本仓此前 6 个提交全部 is-ancestor=yes——docs/11 §1 B1-3 那条标着「需人类裁定，不可由 agent 单方改」的发布门，在没有远端 CI 的情况下被无声越过第一次。本卡因此从「补一个 workflow 文件」升格为「给 push 装执行点」"
     constraints:
       - CI 不得比本地门禁更松，也不得引入需要凭据才能跑的步骤（否则 fork 一律红）
       - secret_scan / check_privacy 必须是 push 前置而非事后
       - 只新增 workflow 与文档，不改门禁逻辑本身
+      - "必须给「push 被拦下」留一个可复算的判据：workflow 里 secret_scan/check_privacy 失败即 job 失败（非 warn、非 continue-on-error），并在 docs 里写清本地侧怎么复算这道前置（例如 scripts/pre_push_check.sh 或 all_gate.sh 的等价调用）——只写「应该有门禁」不算收口"
     acceptance:
       - 存在一个引用 all_gate.sh 的 CI workflow 文件
       - "python3 -m pytest tests/ -q 在该 workflow 中被调用可复算"
       - docs/11 的「无 CI」缺口行更新为已闭环并给复算路径
+      - "存在一条 push 前置的可复算证明：构造一个含明文凭据形态的临时文件，本地复算命令必须判红；删掉后必须判绿（这是 HC-24 的直接对应物，缺这条则本卡只算做了一半）"
     evidence:
       - docs/12_四战线勘察增量_Phase3_20261105.md §5
       - "已派单 t_0a8bfc61（engineer，2026-11-05）：随卡约束「不得为让 CI 看起来绿而把 all_gate 任一环节降级为可选」；本机无远端实跑，结果须如实标注仅静态编写"
+      - "派单之后升格（同日）：HC-24 实证发布门已被无声越过第一次，故本卡范围加两条硬验收——push 前置必须可复算判红，且要构造明文凭据形态的临时文件做 RED→GREEN 证明。执行者以本 YAML 为准（卡片正文早于此次升格，这是把改动写进机器真源而非重发卡片的原因：重发等于两张同题卡，违反 FC-11 单写者与超售约束）"
     risk_level: auto
     owner: engineer
     status: planned
