@@ -664,3 +664,67 @@ tasks:
       - tests/
     depends_on: []
     priority: 93
+
+  - id: FC-26
+    objective: 修 cron 调度链的 hermes 可执行文件解析——tick 在 crontab 环境下 PATH=/usr/bin:/bin，而 hermes 装在 nvm 版本目录里，shutil.which 拿不到，于是每 30 分钟的派单 tick 全部空转；本卡只修解析与可观测性，不擅自打开自动派发
+    inputs:
+      - "复算 1：grep -c '找不到 hermes 可执行文件' ~/.openclaw/logs/agent-loop-tick.log → 52（日志 13535 字节，最后写于 2026-11-05 18:00 那一次 tick）"
+      - "复算 2：env -i HOME=$HOME PATH=/usr/bin:/bin /usr/bin/python3 -c \"import shutil;print(shutil.which('hermes'))\" → None；同环境下 INSP_HERMES_BIN=/home/xindakeji/.nvm/versions/node/v24.22.1/bin/hermes 时 --dry-run → DRY_RUN task=AG-15 role=engineer（证明唯一断点就是解析，不是看板或权限）"
+      - "真值：hermes 是 nvm 符号链接 /home/xindakeji/.nvm/versions/node/v24.22.1/bin/hermes -> ../lib/node_modules/hermes-agent/bin/hermes.js（版本目录随 node 升级漂移，硬编码即埋雷）"
+      - scripts/agent_loop_tick.py:56-60 的 _hermes_bin()（先读 INSP_HERMES_BIN 且校验 os.access X_OK，再退到 shutil.which）；crontab 行 # INSP agent-loop-tick 现用绝对 /usr/bin/python3，未带任何 PATH/env 前缀
+      - 排程真值表在 docs/01_军团调度协议.md（记录层），本卡不得改那条链的间隔、并发上限或看板名
+    constraints:
+      - 不许把 node 版本目录绝对路径写死进脚本或入库配置（换机与升级即复发，与 HC-14 的 clone 不传播同族）；解析顺序应为 显式 env > 稳定符号链接（如 ~/.local/bin/hermes）> which
+      - 不许为「让它先跑起来」在 tick 里加 shell -lc 或 source nvm.sh 之类隐式环境吸收；那会把调度器的行为绑到交互 shell 上
+      - 失败必须可观测：解析不到时输出含生效 PATH 与候选清单的一行，并写审计 action=error detail=hermes_not_found（现有审计只写 hermes not found，不给环境读数，52 次失败无人发现正是这条）
+      - 启用自动派发本身属人类决定（本卡 risk=confirm 的原因）：tick 每 30 分钟派 1 张，与 FC-11 记的调度超售直接叠加，还压在用户 2026-11-05 批准的「单GPU单写者，每收口一张再放行一张」串行闸门上；本卡只修解析与观测，不得在同一次改动里既修 PATH 又放开派发
+      - 不改 crontab 的间隔与并发语义；要改由人批准并同步 docs/01 排程真值表
+    acceptance:
+      - "存在用例：在 PATH=/usr/bin:/bin 的干净环境下，设 INSP_HERMES_BIN 指向稳定符号链接时 _hermes_bin() 返回该路径，不设时返回 None 并输出带 PATH 读数的错误行（RED→GREEN）"
+      - "python3 -m pytest tests/test_agent_loop_tick.py -q 全绿且新增用例覆盖上述两种环境"
+      - "复跑复算 2 的两条命令，输出写回本卡 evidence；启用派发的人工批准与生效时间也写进 evidence"
+      - bash scripts/all_gate.sh → ALL_GATE_OK
+    evidence:
+      - "2026-11-05 取证见本卡 inputs 的两条复算命令（52 次 tick 失败 / 同一 tick 在显式 env 下 dry-run 成功选出 AG-15）"
+    risk_level: confirm
+    owner: engineer
+    status: planned
+    approval: none
+    allowed_paths:
+      - scripts/
+      - tests/
+    depends_on: []
+    priority: 94
+
+  - id: FC-27
+    objective: 派单侧加「卡面 risk_level 与路径档位」交叉校验——tick 选卡只看卡自己声明的 risk_level，不看 allowed_paths 落在 policies 的哪一档，于是指向 human 档安全路径的 confirm 卡会被自动派出，执行者到写文件那一刻才被 guard 拒，预算白烧；本卡把这条校验前置到派发前
+    inputs:
+      - "实弹样本：项目 backlog 里 AG-15 卡面 risk_level=confirm、allowed_paths=[src/insp_fire_exec/, tests/static/]，而 policies/inspect-robot-ws.yaml 的 tiers.human 明写 src/insp_fire_exec/**（reason: 灭火触发权唯一落点，六级联锁判据）；tick --dry-run 已实际选中 AG-15 准备派发"
+      - "同队列其余三张同为 confirm 且指向安全面：AG-16（src/rosclaw/src/ 含 tiers.human 的 safety_validator.cpp）、AG-17（review 态，src/insp_patrol/）、AG-18（src/insp_actuator/、src/insp_dock/、src/insp_evidence/）"
+      - "复算：grep -nE 'risk_level|tiers|policies' ~/.openclaw/scripts/agent_loop_tick.py → 无任何命中，即派发路径上没有档位比对；agentops/loop/plan.py:15 与 :110 的 select_next 默认 max_risk=confirm，只按卡面档位过滤"
+      - agentops/guard/guard.py:40 的 TIER_ORDER、:56-66 的 tiers 装载（含把策略 protected 并入 human 的单源规则）、:88-90 的三档遍历——档位真值与判定逻辑已在 guard 侧存在，缺的是派发前的调用
+      - "同族教训：HC-02（宣称与实现漂移）、HC-21（取证跑在错误的目录层）、HC-22（镜像断言只会比卡号）——本卡是「两个坐标各查各的、没人交叉比」的第四次"
+    constraints:
+      - 唯一真源不许分裂：档位判定必须复用 guard 现成的 tiers 装载与 TIER_ORDER，禁止在 tick 里另写一份路径→档位的映射（两份清单各写一份就会漂，guard.py:60 的注释已经警告过这件事）
+      - 校验只做「前置拒绝 + 如实上报」，不许悄悄把卡面 risk_level 改成 human 来让选卡跳过它——那是改尺子迎合读数
+      - 不许扩大为「禁止所有 human 档路径的派单」：human 卡的正常通道是 --next 人工驱动与 approval 锚点（plan.py:67 已要求 human 卡无 approval 不得开工），本卡只让 tick 自动链在派发前拒掉越权组合
+      - 被拒时必须留一行可审计记录（哪张卡、allowed_paths 命中哪个 path 模式、该模式属哪档、拒因），并写审计 action=error；不许静默跳过
+      - 不改 policies/*.yaml 的档位归属（那是安全面，human 级）；不改 ci/static.sh 与红线语义；B1-3 的 A 半边若要动 policies 结构，归 FC-25 不归本卡
+      - 与 FC-25 的边界：本卡不碰 registry.legion.yaml 与出仓；与 FC-26 的边界：本卡不碰 PATH 解析与是否启用派发
+    acceptance:
+      - "RED 用例：AG-15 形态的卡（卡面 confirm + allowed_paths 命中 tiers.human 的 src/insp_fire_exec/**）在当前 tick 上会被选中并进入派发；修后必须在派发前拒绝，退出码非零且审计行含卡号、命中的 path 模式与档位"
+      - "deny 案例入库：agentops/evals/ 新增一条断言「自动派发链不得派出路径档位高于卡面声明的卡」，跑 python3 -m agentops.evals.run 计入 deny 数"
+      - "反向不误伤：纯 auto 档卡（如 doc/**、data/logs/team/**）与 human 卡走 --next 人工通道仍照常，用例覆盖这两种放行形态"
+      - "复跑 python3 -m pytest tests/test_agent_loop_tick.py -q 与 python3 -m agentops.evals.run，命令与输出写回本卡 evidence；bash scripts/all_gate.sh → ALL_GATE_OK"
+    evidence:
+      - "2026-11-05 现网 tick --dry-run 输出 DRY_RUN task=AG-15 role=engineer（本卡 RED 的当场证据）"
+    risk_level: auto
+    owner: engineer
+    status: planned
+    approval: none
+    allowed_paths:
+      - scripts/
+      - agentops/evals/
+      - tests/
+    depends_on: []
+    priority: 95
