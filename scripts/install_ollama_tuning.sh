@@ -19,17 +19,17 @@
 # 用法:
 #   sudo bash scripts/install_ollama_tuning.sh            # 空闲时安装并重启
 #   sudo bash scripts/install_ollama_tuning.sh --check    # 只报告，不写不重启
-#   sudo bash scripts/install_ollama_tuning.sh --no-restart  # 装完不重启（下次再生效）
+#   sudo bash scripts/install_ollama_tuning.sh --no-restart  # 只装文件，不打断在飞泳道
 #   sudo bash scripts/install_ollama_tuning.sh --force    # 有泳道在飞也要重启（会打断）
 #
-# 退出码: 0 成功 / 2 前置条件不满足 / 3 有在飞泳道（未加 --force）/ 非 0 为 systemctl 的
+# 退出码: 0 成功 / 2 前置条件不满足 / 3 有在飞泳道且要重启但未加 --force / 非 0 为 systemctl 的
 # ============================================================
 set -uo pipefail
 
 # 本机工作根：与 scripts/legion_check.py / legion_preflight.py 同口径（WS_ROOT 覆盖）
 WS_ROOT="${WS_ROOT:-/tools/workspace}"
 SRC="${OLLAMA_TUNING_SRC:-$WS_ROOT/ollama-tuning.conf}"
-DIR="/etc/systemd/system/ollama.service.d"
+DIR="${OLLAMA_TUNING_DIR:-/etc/systemd/system/ollama.service.d}"
 DST="$DIR/tuning.conf"
 UNIT="ollama"
 BOARDS="${OLLAMA_TUNING_BOARDS:-inspect-robot-ws xinda-zy yiye-main hermes-agent}"
@@ -89,10 +89,14 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
     exit 0
 fi
 
-[ "$(id -u)" -eq 0 ] || fail "写 $DIR 与重启 $UNIT 需要 root：请用 sudo bash $0" 2
+case "$DIR" in
+    /etc/*) [ "$(id -u)" -eq 0 ] \
+        || fail "写 $DIR 与重启 $UNIT 需要 root：请用 sudo bash $0" 2 ;;
+esac
 
-if [ "$busy" -gt 0 ] && [ "$FORCE" -eq 0 ]; then
-    echo "有 $busy 张卡在飞，默认不重启。收口后再跑，或确认要打断则加 --force。" >&2
+if [ "$busy" -gt 0 ] && [ "$FORCE" -eq 0 ] && [ "$DO_RESTART" -eq 1 ]; then
+    echo "有 $busy 张卡在飞，默认不重启。想先把文件装上等空闲再起，加 --no-restart；" \
+         "确认要打断这些泳道则加 --force。" >&2
     exit 3
 fi
 
