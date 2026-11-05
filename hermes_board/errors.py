@@ -61,6 +61,23 @@ ERROR_KINDS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("gpu_oom", re.compile(
         r"out of memory|OOM|CUDA error|ggml_cuda|failed to allocate|"
         r"insufficient memory|显存", re.I)),
+    # —— oagent 九态执行链显式写入的归因（优先按字面量自匹配，供显式 error_type
+    # 直接渲染标签/类别；文本推断时也只在出现这些稳定名字时命中）——
+    ("service_timeout", re.compile(r"service_timeout|deadline exceeded", re.I)),
+    ("planning_nonconvergence", re.compile(
+        r"planning_nonconvergence|non.?convergence|max_steps|未收敛|不收敛", re.I)),
+    ("repeated_tool_waste", re.compile(
+        r"repeated_tool_waste|tool_waste|重复浪费", re.I)),
+    ("tool_execution_error", re.compile(
+        r"tool_execution_error|tool execution", re.I)),
+    ("output_format_error", re.compile(
+        r"output_format_error|空响应|empty_response", re.I)),
+    ("compression_failed", re.compile(
+        r"compression_failed|compression.{0,8}fail|摘要失败", re.I)),
+    ("telemetry_write_failed", re.compile(
+        r"telemetry_write_failed|遥测写入失败", re.I)),
+    ("user_denied", re.compile(r"user_denied", re.I)),
+    ("permission_denied", re.compile(r"permission_denied", re.I)),
 )
 
 # 归因名 → 中文标签（看板与报告展示用；键必须覆盖 ERROR_KINDS 全部取值）
@@ -79,6 +96,15 @@ KIND_LABEL = {
     "missing_dependency": "依赖缺失",
     "gpu_oom": "显存不足",
     "security_block": "安全拦截",
+    "service_timeout": "服务超时",
+    "planning_nonconvergence": "规划不收敛",
+    "repeated_tool_waste": "重复浪费调用",
+    "tool_execution_error": "工具执行错误",
+    "output_format_error": "输出格式错误",
+    "compression_failed": "上下文压缩失败",
+    "telemetry_write_failed": "遥测写入失败",
+    "user_denied": "用户拒绝",
+    "permission_denied": "权限拒绝",
 }
 
 # HTTP 状态码兜底（错误文本没命中任何规则时用）
@@ -108,6 +134,15 @@ KIND_CATEGORY = {
     "security_block": "security",
     "path_error": "environment",
     "missing_dependency": "environment",
+    "service_timeout": "session",
+    "compression_failed": "session",
+    "planning_nonconvergence": "orchestration",
+    "repeated_tool_waste": "tool",
+    "tool_execution_error": "tool",
+    "output_format_error": "model",
+    "telemetry_write_failed": "environment",
+    "user_denied": "security",
+    "permission_denied": "security",
 }
 UNKNOWN_CATEGORY = "session"
 
@@ -132,13 +167,16 @@ def classify_error(text: object = None, status_code: object = None) -> str:
     return ""
 
 
-# 终态：可以进成功率/失败率分母的状态
-TERMINAL_STATUSES = ("success", "failed", "interrupted", "timeout", "quota_limited")
-TERMINAL_SQL = "('success','failed','interrupted','timeout','quota_limited')"
+# 终态：可以进成功率/失败率分母的状态（六个）
+TERMINAL_STATUSES = ("success", "failed", "interrupted", "timeout", "quota_limited",
+                     "denied")
+TERMINAL_SQL = ("('success','failed','interrupted','timeout','quota_limited','denied')")
 
-# 八态（需求口径）：排队中 / 运行中 / 等待人工确认 / 成功 / 失败 / 中断 / 超时 / 配额受限
+# 九态（需求口径）：排队中 / 运行中 / 等待人工确认 / 成功 / 失败 / 中断 / 超时 /
+# 配额受限 / 被拒绝。denied 与 awaiting_human 分列：后者是「还在等人」的活跃态，
+# 前者是「人已明确拒绝」的终态，只有拒绝进失败率分母。
 TASK_STATUSES = ("queued", "running", "awaiting_human", "success", "failed",
-                 "interrupted", "timeout", "quota_limited")
+                 "interrupted", "timeout", "quota_limited", "denied")
 
 STATUS_LABEL = {
     "queued": "排队中",
@@ -149,5 +187,6 @@ STATUS_LABEL = {
     "interrupted": "中断",
     "timeout": "超时",
     "quota_limited": "配额受限",
+    "denied": "被拒绝",
     "unknown": "无终态信号",
 }

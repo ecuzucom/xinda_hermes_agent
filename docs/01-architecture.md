@@ -44,19 +44,25 @@
    → 失败即 revert + 配置快照还原 → runs.jsonl 记账 → 候选教训 → 补用例卡
 ```
 
-## 2. 顶层包地图：四个包 + 三处配置真源
+## 2. 顶层包地图：四个包 + 两份入库配置
 
 六层是**职责分层**，不是目录分层。仓库里真实的顶层形态如下
-（复算：`ls -d */`，模块数 `ls agentops_hub/*.py | grep -v __init__ | wc -l` = 13）：
+（复算：`ls -d */`；模块数 `ls agentops_hub/*.py | grep -v __init__ | wc -l` = 13；
+入库的根配置 `git ls-files -- '*.yaml' | grep -v /` = 2 行）：
 
 | 顶层 | 职责 | 许可 | 与六层的关系 |
 |---|---|---|---|
-| `agentops/` | **v1 框架**：项目内闭环（loop/plan、guard、evals、memory、checks、inventory、report、runs、skills、upstream） | MIT（历史快照，见 `LICENSE-MIT`） | L3/L4/L5/L6 的 v1 实现 |
+| `agentops/` | **v1 框架**：项目内闭环。子包 8 个 `loop`(backlog/plan)/`guard`/`evals`/`memory`/`checks`/`schemas`/`skills`/`upstream`，另有 4 个顶层模块 `inventory.py`/`report.py`/`runs.py`/`paths.py`（复算 `ls -d agentops/*/ \| grep -v __pycache__ \| wc -l` = 8、`ls agentops/*.py \| grep -v __init__ \| wc -l` = 4） | MIT（历史快照，见 `LICENSE-MIT`） | L3/L4/L5/L6 的 v1 实现；`agentops/schemas/backlog.json` 是 v1 卡库的字段真源（§2.1） |
 | `agentops_hub/` | **v2 中枢**：workspace 级自迭代（config/plan/executor/guard/release/evals/extract/lessons/runs/report/selfupdate/loop/util，13 模块） | Apache-2.0 | L1~L6 的 v2 实现 |
-| `hermes_board/` | **只读观察子系统**：采集各 agent CLI 会话转录/事件流 → 八态收口 → 归因 → KPI → Web 看板（纯标准库，不写任何被观察仓） | Apache-2.0 | 不在六层执行链内；为 L6 提供观测输入 |
-| `oagent/` | 本地小模型 agent（chat/run/sessions/models/reflect/lessons），`lane: local` 档的被派发方之一 | Apache-2.0 | 执行链末端的一个 CLI，不是编排层 |
+| `hermes_board/` | **只读观察子系统**：采集各 agent CLI 会话转录/事件流 → 九态收口（状态清单以 `python3 -c "from hermes_board import errors; print(errors.TASK_STATUSES)"` 为准；增删一个状态要同时改 `tests/test_store_schema.py` 的断言和本行措辞，那条用例先红就是提醒，别背数字） → 归因 → KPI → Web 看板（纯标准库，SQLite `mode=ro`、只 GET、不写任何被观察仓） | Apache-2.0 | 不在六层执行链内；为 L6 提供观测输入 |
+| `oagent/` | 本地小模型 agent（chat/run/sessions/models/reflect/lessons），`lane: local` 档的被派发方之一；reflect/lessons 只写 SQLite candidate，仅人工 approved 才重建 promoted.md 注入提示词 | Apache-2.0 | 执行链末端的一个 CLI，不是编排层 |
 | `gate/` `evals/` `policies/` `schemas/` `templates/` `examples/` `scripts/` `bin/` | 门禁脚本、golden 评测集、路径红线、schema 真源、模板、示例夹具、伴生工具、安装入口 | — | L4/L5 的落点 |
 | `registry.legion.yaml` | 战线登记表（divisions：谁执行、拿什么门禁、真源在哪、当前缺口） | — | 用 `scripts/legion_check.py` 对账，`drift=0` 才算数 |
+| `selfupdate.yaml` | 运行时自升级登记：npm 全局包（`hermes-agent`）的来源、冒烟判据与隔离前缀 | — | 升级的是 agent 本体，不在六层执行链内；模型权重/镜像按 human 级走，不经这条通道 |
+
+> 根层实有 **3** 个 YAML（复算 `ls *.yaml`），第三个是 `projects.yaml`：它被 `.gitignore`
+> 判为本机接线现场，**不算入库配置**（§4 第三条配套规则 + 教训 `HC-16`）。
+> 上面那行「两份」只统计入库的，别把 `ls *.yaml` 的 3 当漂移。
 
 ### 2.1 v1 与 v2 的关系（读者最容易搞错的一点）
 
@@ -97,7 +103,8 @@
 
 ```
 1. 安全红线（不可协商，人与 agent 同等生效）
-2. policies/<id>.yaml + projects.yaml + schemas/   ← 机器可判定的那一半
+2. policies/<id>.yaml + templates/ + schemas/      ← 机器可判定且入库的那一半
+   （projects.yaml 属于本机接线现场，见下方第三条配套规则）
 3. 项目自身的 AGENTS.md / doc/                     ← 项目层工程规范
 4. 本仓规范层文档（01~07、09-glossary、adr/）       ← 长期口径，含方法层主张（05）
 5. 本仓记录层文档（00_~09_）                        ← 时点快照，只追加不改史
@@ -111,8 +118,15 @@
   就必须写成那样；写在文档里的约束一周后会被绕过（本框架的第一批事故就是这么来的）。
 - **上层压制下层，下层不得放宽上层**。项目 AGENTS.md 不能把 `policies` 里的 human 路径
   改成 auto；想改只能改 `policies` 本身，而改 `policies` = human 级 + 人工签字。
-- **同一事实只允许一个真源**。`projects.yaml` 里的 `repo`/`gates` 是唯一口径；
-  文档里复述命令时必须能被 `cat projects.yaml` 对账，漂移即为缺陷（见 06 的 KPI）。
+- **同一事实只允许一个真源，而且真源必须是入库的那一份**。`repo`/`gates` 的字段契约在
+  `schemas/projects.json`、可抄的口径在 `templates/projects.example.yaml`；`projects.yaml`
+  只是本机把这两者接到真实路径上的**现场**，含绝对路径所以 `.gitignore` 命中，并且**不参与
+  example 回退**（理由见 [`adr/0007-runtime-state-example-fallback.md`](adr/0007-runtime-state-example-fallback.md)）。
+  因此文档里复述某个项目的门禁命令时，对账口径写成「本机 `projects.yaml` 里该战线的 `gates`
+  （裸克隆上没有这个文件，要自己 `cp templates/projects.example.yaml projects.yaml` 再接线）」，
+  不要写成「直接 `cat` 那个现场文件」的形态——新克隆上没有它，那条评论命令必然落空
+  （实测 `CHECK_FAILED projects=0`），
+  而"声明了却没机器在跑"正是 `06` §5 模式库里那条「声明了但没人跑」。
 - **规范层与记录层各管一段**（`NN-kebab.md` vs `NN_中文.md`，见 [`README.md`](README.md) §1）。
   记录层是时点快照，只追加与就地加 ⚠ 更正注记，不改写历史；规范层是长期口径，
   改它等于改以后所有卡的判据。记录层里的实测若推翻规范层数字，**以实测为准并回改规范层**。

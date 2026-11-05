@@ -18,7 +18,8 @@
 #   2026-11-04 之前的本文件是 inspect_robot_ws 实例的原样拷贝（5 条 case 指向该项目的
 #   tests/static/）；原始教训仍在其仓内 agentops/memory/lessons.yaml，未丢失。
 #
-# 维护: python3 -m agentops.memory.check（先 cp 成 lessons.yaml，见 docs/07 断口表 #1/#3）
+# 维护: python3 -m agentops.memory.check（裸克隆不 cp 也能跑——缺现场时自动回退本模板并打
+#       stderr 告警，见 docs/07 断口表 #1/#3；要投产就 cp 成 lessons.yaml 覆盖模板）
 # 晋升技能: python3 -m agentops.skills.propose（只产出提案，不改 team.yaml）
 # ------------------------------------------------------------
 version: "1.0"
@@ -36,7 +37,7 @@ lessons:
     expires_at: "2027-04-30"
     scope: agentops/guard
     status: active
-    note: 同类缺口在 loop/memory/inventory 三处仍未修（HC-09）；新写加载器一律照本条加回退
+    note: 同类缺口已在 loop/memory/inventory 三处收口为 paths.load_yaml_with_example()（HC-09 已修，2026-11-04）；新写加载器一律走那个助手，别再各处手写回退
 
   - id: L-02
     symptom: 文档宣称"33 个脚本硬编码旧路径""600+ 用例门禁"，实测分别是 5 个与本仓 200 余例；NOTICE 与 .gitignore 还各点名了一个从未入库的打包脚本

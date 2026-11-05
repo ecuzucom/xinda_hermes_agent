@@ -15,8 +15,10 @@ derive 只看单个会话文件，看不到的东西在这里补：
 from __future__ import annotations
 
 import time
+from collections import defaultdict
 
 from . import errors
+from .filters import task_scope
 from .store import fetch_all, fetch_one
 from .util import norm_ts, now_iso
 
@@ -113,35 +115,44 @@ def mark_related(conn) -> int:
 
 
 def reconcile_stale(conn, stale_minutes: int = STALE_AFTER_MIN) -> dict:
-    """把僵死的 running 收口成 interrupted，返回 {"tasks": n, "sessions": m}。
+    """把僵死的运行态收口成 interrupted，返回 {"tasks": n, "sessions": m}。
 
-    两道保险，缺一不可：
-    1. 最后事件时间早于 cutoff——刚起的任务不该被判死；
-       plan 任务走 TASK_PARSERS 不经 derive，ended_at 永远为 None；
-       退回 started_at，否则规划清单的僵尸 running 卡永远堆积。
-    2. `runs` 表里没有该 run_id 的存活记录——进程探针说还活着就不动它。
-    探针表为空时（尚未采集）第 2 条自然放行，只靠时间判定。
+    运行态含 running 与 awaiting_human：等人等到进程都没了，同样不能永远挂在「等待
+    人工」上——它已无从被裁决，收口成 interrupted 才会掉出在制品、进失败分母。
+
+    判活看 `runs` 探针的三个字段联合（run.status/alive/last_heartbeat_at）：
+    1. 时间：最后事件（ended_at 缺则退回 started_at）早于 cutoff——刚起/刚动的不动；
+    2. 保活：只有 alive=1 且（无心跳记录或心跳仍新鲜）的 run 才挡住收口。
+       - run.finished 把 alive 置 0 → 进程已退，不保活；
+       - 崩溃时 alive 停在 1 但 last_heartbeat_at 陈旧 → 不保活（这正是漏写终态的僵尸）；
+       - 老库 run 行没有 last_heartbeat_at（NULL）→ 视为无心跳证据，保守保活。
+    探针表为空时（尚未采集）不保活，只靠时间判定。
     """
     cutoff = norm_ts(time.time() - stale_minutes * 60)
-    alive = {r["run_id"] for r in fetch_all(conn, "SELECT run_id FROM runs WHERE alive=1")}
+    protective: set = set()
+    for r in fetch_all(conn, "SELECT run_id, last_heartbeat_at FROM runs WHERE alive=1"):
+        hb = r["last_heartbeat_at"]
+        if hb and hb < cutoff:
+            continue
+        protective.add(r["run_id"])
     stamp = now_iso()
     reason = f"超过 {stale_minutes} 分钟无新事件且进程探针未报存活"
 
     out = {"tasks": 0, "sessions": 0}
     for r in fetch_all(conn, "SELECT task_id, run_id, "
-                             "COALESCE(ended_at, started_at) AS last_at "
-                             "FROM tasks WHERE status='running'"):
-        if r["run_id"] in alive:
+                             "COALESCE(NULLIF(ended_at, ''), started_at) AS last_at "
+                             "FROM tasks WHERE status IN ('running','awaiting_human')"):
+        if r["run_id"] in protective:
             continue
         if not r["last_at"] or r["last_at"] >= cutoff:
             continue
         conn.execute("UPDATE tasks SET status='interrupted', status_reason=?, "
-                     "source_status='running', updated_at=? WHERE task_id=?",
+                     "source_status='running', needs_human=0, updated_at=? WHERE task_id=?",
                      (reason, stamp, r["task_id"]))
         out["tasks"] += 1
-    for r in fetch_all(conn, "SELECT session_key, run_id, COALESCE(last_event_at, "
+    for r in fetch_all(conn, "SELECT session_key, run_id, COALESCE(NULLIF(last_event_at, ''), "
                              "ended_at) AS last_at FROM sessions WHERE status='running'"):
-        if r["run_id"] in alive:
+        if r["run_id"] in protective:
             continue
         if not r["last_at"] or r["last_at"] >= cutoff:
             continue
@@ -187,27 +198,34 @@ def rollup(conn) -> dict:
     }
 
 
-def repeat_waste(conn, limit: int = 20) -> list[dict]:
+def repeat_waste(conn, filters: dict | None = None, limit: int = 20) -> list[dict]:
     """重复调用浪费点 TopN（工具调用监测的「该修什么」清单）。"""
+    scope, params = task_scope(filters, alias="t")
     return fetch_all(
         conn,
-        "SELECT task_id, cli, tool_name, repeat_key, MAX(repeat_count) AS times, "
-        "       SUM(is_error) AS errors, MAX(input_head) AS sample "
-        "FROM tool_calls WHERE repeat_count >= ? "
-        "GROUP BY task_id, tool_name, repeat_key "
-        "ORDER BY times DESC, errors DESC LIMIT ?", (REPEAT_WASTE_AT, limit))
+        f"""SELECT tc.task_id, t.cli, tc.tool_name, tc.repeat_key,
+                  MAX(tc.repeat_count) AS times, SUM(tc.is_error) AS errors,
+                  MAX(tc.input_head) AS sample
+           FROM tool_calls tc JOIN tasks t ON t.task_id = tc.task_id
+           WHERE tc.repeat_count >= ?{scope}
+           GROUP BY tc.task_id, tc.tool_name, tc.repeat_key
+           ORDER BY times DESC, errors DESC LIMIT ?""",
+        (REPEAT_WASTE_AT, *params, limit))
 
 
-def stalled_queue(conn, limit: int = 50) -> list[dict]:
+def stalled_queue(conn, filters: dict | None = None,
+                  limit: int = 50) -> list[dict]:
     """长期停在排队中的卡：计划了却从没跑起来的部分（编排断点）。"""
+    scope, params = task_scope(filters, alias="t")
     return fetch_all(
-        conn, "SELECT task_id, cli, project, session_id, title, instruction_head, "
-              "queued_at, status_reason, detail FROM tasks "
-              "WHERE status='queued' ORDER BY COALESCE(queued_at, '') ASC LIMIT ?",
-        (limit,))
+        conn, f"SELECT t.task_id, t.cli, t.project, t.session_id, t.title, "
+              f"t.instruction_head, t.queued_at, t.status_reason, t.detail FROM tasks t "
+              f"WHERE t.status='queued'{scope} ORDER BY COALESCE(t.queued_at, '') ASC "
+              f"LIMIT ?", (*params, limit))
 
 
-def recurring_failures(conn, limit: int = 20, min_fails: int = 2) -> list[dict]:
+def recurring_failures(conn, filters: dict | None = None, limit: int = 20,
+                       min_fails: int = 2) -> list[dict]:
     """同类复发榜：按 instruction_digest 聚合，列出反复带着同一归因失败的工作项。
 
     README 的核心命题是「同类 bug 反复发生、教训不沉淀」。失败 TopN 按错误类型统计，
@@ -217,26 +235,145 @@ def recurring_failures(conn, limit: int = 20, min_fails: int = 2) -> list[dict]:
     变成噪声堆。`resolved=1` 表示同一件事最终成功过（已自愈，排到榜尾），
     `resolved=0` 表示至今没做成——这才是真正该沉淀成 lesson 的那一类。
     """
+    scope, sparams = task_scope(filters, alias="t")
     rows = fetch_all(
         conn,
-        f"""SELECT instruction_digest,
-                   MAX(instruction_head) AS sample,
-                   MAX(cli) AS cli,
-                   SUM(CASE WHEN status IN {errors.TERMINAL_SQL}
-                            AND status <> 'success'
-                            AND error_type <> '' THEN 1 ELSE 0 END) AS fails,
-                   SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) AS oks,
-                   GROUP_CONCAT(DISTINCT NULLIF(error_type, '')) AS error_types
-            FROM tasks
-            WHERE instruction_digest IS NOT NULL AND instruction_digest <> ''
-            GROUP BY instruction_digest
+        f"""SELECT t.instruction_digest,
+                   MAX(t.instruction_head) AS sample,
+                   MAX(t.cli) AS cli,
+                   SUM(CASE WHEN t.status IN {errors.TERMINAL_SQL}
+                            AND t.status <> 'success'
+                            AND t.error_type <> '' THEN 1 ELSE 0 END) AS fails,
+                   SUM(CASE WHEN t.status = 'success' THEN 1 ELSE 0 END) AS oks,
+                   GROUP_CONCAT(DISTINCT NULLIF(t.error_type, '')) AS error_types
+            FROM tasks t
+            WHERE t.instruction_digest IS NOT NULL AND t.instruction_digest <> ''{scope}
+            GROUP BY t.instruction_digest
             HAVING fails >= ?
-            ORDER BY SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) > 0,
+            ORDER BY SUM(CASE WHEN t.status = 'success' THEN 1 ELSE 0 END) > 0,
                      fails DESC
-            LIMIT ?""", (min_fails, limit))
+            LIMIT ?""", (*sparams, min_fails, limit))
     for r in rows:
         r["resolved"] = 1 if (r["oks"] or 0) > 0 else 0
     return rows
+
+
+def stale_active(conn, filters: dict | None = None, limit: int = 20,
+                 stale_minutes: int = STALE_AFTER_MIN) -> list[dict]:
+    """陈旧活动榜：还挂在 running/awaiting_human，但最后事件已早于 cutoff 的任务。
+
+    这是「检测」视图，不改库——reconcile_stale 才是「收口」的那只手，它会带着 run
+    联合判活把真正僵死的改判 interrupted。这里刻意把 run 的 alive/last_heartbeat_at
+    一起带出来，好让看板区分「心跳新鲜的长任务」和「探针都哑了的僵尸」，据此决定
+    是先观察还是该介入。queued 是在制品、不属于活动态，绝不入选（它走 stalled_queue）。
+    """
+    cutoff = norm_ts(time.time() - stale_minutes * 60)
+    scope, params = task_scope(filters, alias="t")
+    return fetch_all(
+        conn,
+        f"""SELECT t.task_id, t.cli, t.status, t.run_id, t.started_at,
+                   COALESCE(NULLIF(t.ended_at, ''), t.started_at) AS last_at,
+                   r.alive, r.last_heartbeat_at
+            FROM tasks t LEFT JOIN runs r ON r.run_id = t.run_id
+            WHERE t.status IN ('running','awaiting_human')
+              AND COALESCE(NULLIF(t.ended_at, ''), t.started_at) < ?{scope}
+            ORDER BY last_at ASC LIMIT ?""",
+        (cutoff, *params, limit))
+
+
+def model_retry(conn, filters: dict | None = None, limit: int = 20) -> list[dict]:
+    """高重试榜：单个任务里模型调用 attempt 冲到 3+ 或带错调用 3+ 的（网络/配额预警）。
+
+    一次模型请求内部重试到第 3 次，往往意味着本地模型 OOM 重启、或远程限流/传输抖动；
+    反复带错则是要单独盯的成本黑洞。只按 task_id 聚合 model_calls，阈值给得保守（3）。
+    """
+    scope, params = task_scope(filters, alias="t")
+    return fetch_all(
+        conn,
+        f"""SELECT mc.task_id, MAX(t.cli) AS cli,
+                  MAX(mc.attempt) AS max_attempt, MAX(mc.max_attempts) AS max_attempts,
+                  SUM(CASE WHEN mc.error_type IS NOT NULL AND mc.error_type <> ''
+                       THEN 1 ELSE 0 END) AS errors,
+                  COUNT(*) AS calls,
+                  GROUP_CONCAT(DISTINCT NULLIF(mc.error_type, '')) AS error_types
+           FROM model_calls mc JOIN tasks t ON t.task_id = mc.task_id
+           WHERE 1=1{scope}
+           GROUP BY mc.task_id
+           HAVING max_attempt >= 3 OR errors >= 3
+           ORDER BY max_attempt DESC, errors DESC LIMIT ?""",
+        (*params, limit))
+
+
+def nonconvergence(conn, filters: dict | None = None, limit: int = 20) -> list[dict]:
+    """不收敛榜：规划反复续跑、循环数异常高的任务（Agent 在同一团转圈出不来）。
+
+    显式归因 planning_nonconvergence 直接入选；没有该标签但 continuation_count>2 或
+    loop_count>=15 的也纳入——这类「模型没报错、却在空转」是任务规划不收敛的早期信号，
+    越早暴露越省 token。
+    """
+    scope, params = task_scope(filters, alias="t")
+    return fetch_all(
+        conn,
+        f"""SELECT t.task_id, t.cli, t.status, t.error_type,
+                  t.continuation_count, t.loop_count, t.instruction_head
+           FROM tasks t
+           WHERE (t.error_type = 'planning_nonconvergence'
+                  OR t.continuation_count > 2
+                  OR t.loop_count >= 15){scope}
+           ORDER BY t.loop_count DESC, t.continuation_count DESC LIMIT ?""",
+        (*params, limit))
+
+
+def slow_outliers(conn, filters: dict | None = None, limit: int = 20) -> list[dict]:
+    """慢离群榜：同 task_type 内显著超过基线的成功任务（相对慢，不是绝对慢）。
+
+    门槛写死在函数里以防虚报：同类型至少 3 个成功样本才建立基线（2 个以下没有统计意义，
+    宁可漏报不误报）；阈值取 max(10 分钟, 2×均值)——既挡住「整类都很快、稍微慢点就报警」，
+    也挡住「整类都很慢、2×均值反而更宽松」的失衡。均值把离群样本自身算进去会拉高阈值，
+    但门槛 3 个样本时影响有限，宁可保守。duration_ms 缺失或非成功的任务不进基线。
+    """
+    scope, params = task_scope(filters, alias="t")
+    rows = fetch_all(
+        conn,
+        f"""SELECT t.task_id, t.cli, t.task_type, t.duration_ms
+            FROM tasks t
+            WHERE t.status = 'success' AND t.duration_ms IS NOT NULL
+              AND t.task_type IS NOT NULL AND t.task_type <> ''{scope}
+            ORDER BY t.duration_ms DESC""", params)
+    by_type: dict[str, list[dict]] = defaultdict(list)
+    for r in rows:
+        by_type[r["task_type"]].append(r)
+    out: list[dict] = []
+    for ttype, group in by_type.items():
+        if len(group) < 3:
+            continue
+        durations = [g["duration_ms"] for g in group]
+        mean = sum(durations) / len(durations)
+        threshold = max(600_000, 2 * mean)
+        for g in group:
+            if g["duration_ms"] > threshold:
+                out.append({**g, "threshold_ms": int(threshold), "mean_ms": int(mean)})
+    out.sort(key=lambda r: r["duration_ms"], reverse=True)
+    return out[:limit]
+
+
+def anomalies(conn, filters: dict | None = None, limit: int = 20) -> dict:
+    """七类异常模式汇总（只读观察层，不改任何状态）。
+
+    固定七键，每键一份带证据的榜单，全部接受 Task 7 的 filters 走同一 task_scope 口径：
+    recurring_failures 复发同类 / repeat_waste 重复入参空转 / stalled_queue 排队卡口 /
+    stale_active 陈旧活动 / model_retry 高重试 / nonconvergence 不收敛 / slow_outliers 慢离群。
+    看板、Web、报告都消费这一个入口，异常口径因此只有一处定义。
+    """
+    return {
+        "recurring_failures": recurring_failures(conn, filters, limit),
+        "repeat_waste": repeat_waste(conn, filters, limit),
+        "stalled_queue": stalled_queue(conn, filters, limit),
+        "stale_active": stale_active(conn, filters, limit),
+        "model_retry": model_retry(conn, filters, limit),
+        "nonconvergence": nonconvergence(conn, filters, limit),
+        "slow_outliers": slow_outliers(conn, filters, limit),
+    }
 
 
 def reconcile(conn, stale_minutes: int = STALE_AFTER_MIN) -> dict:

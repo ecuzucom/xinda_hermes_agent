@@ -132,6 +132,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     cache_read_tokens INTEGER DEFAULT 0,
     cache_write_tokens INTEGER DEFAULT 0,
     outcome_summary  TEXT,
+    task_type        TEXT,
+    prompt_profile   TEXT,
     updated_at       TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_session ON tasks(session_key);
@@ -139,6 +141,8 @@ CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_started ON tasks(started_at);
 CREATE INDEX IF NOT EXISTS idx_tasks_cli ON tasks(cli);
 CREATE INDEX IF NOT EXISTS idx_tasks_errtype ON tasks(error_type);
+CREATE INDEX IF NOT EXISTS idx_tasks_tasktype ON tasks(task_type);
+CREATE INDEX IF NOT EXISTS idx_tasks_prompt ON tasks(prompt_profile);
 
 CREATE TABLE IF NOT EXISTS tool_calls (
     call_id      TEXT PRIMARY KEY,
@@ -279,7 +283,12 @@ CREATE TABLE IF NOT EXISTS lessons (
     title       TEXT,
     body        TEXT,
     evidence_tasks TEXT,
-    source_digest TEXT,
+    source      TEXT,
+    source_digest  TEXT,
+    sample_size INTEGER,
+    metrics_json   TEXT,
+    approved_at    TEXT,
+    rejected_at    TEXT,
     updated_at  TEXT
 );
 
@@ -308,6 +317,8 @@ CREATE TABLE IF NOT EXISTS events (
     call_ref    TEXT,
     text        TEXT,
     detail      TEXT,
+    schema_version TEXT,
+    event_id    TEXT,
     updated_at  TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_events_task ON events(task_id);
@@ -329,10 +340,16 @@ CREATE TABLE IF NOT EXISTS runs (
     project_id   TEXT,
     argv         TEXT,
     started_at   TEXT,
+    ended_at     TEXT,
+    last_heartbeat_at TEXT,
+    status       TEXT,
+    exit_code    INTEGER,
     alive        INTEGER DEFAULT 0,
     log_bytes    INTEGER,
     updated_at   TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_runs_heartbeat ON runs(last_heartbeat_at);
+CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(status);
 
 -- 本机已安装 / 已加载模型（只读探针采集，不触发任何加载动作）
 CREATE TABLE IF NOT EXISTS models_installed (
@@ -406,7 +423,8 @@ SCHEMA_COLUMNS: dict[str, tuple[str, tuple[str, ...]]] = {
         "loop_count", "num_turns", "is_subagent", "permission_mode",
         "human_wait_ms", "tokens_before_compact", "exit_code",
         "tool_error_count", "model_error_count", "cache_read_tokens",
-        "cache_write_tokens", "outcome_summary", "updated_at",
+        "cache_write_tokens", "outcome_summary", "task_type", "prompt_profile",
+        "updated_at",
     )),
     "tool_calls": ("call_id", (
         "call_id", "task_id", "session_key", "cli", "tool_name", "tool_kind",
@@ -441,7 +459,8 @@ SCHEMA_COLUMNS: dict[str, tuple[str, tuple[str, ...]]] = {
         "lesson_id", "kind", "pattern", "recommended_cli", "recommended_model",
         "tools", "prompt_strategy", "isolation", "timeout", "gate", "evidence",
         "confidence", "status", "created_at",
-        "scope", "title", "body", "evidence_tasks", "source_digest", "updated_at",
+        "scope", "title", "body", "evidence_tasks", "source", "source_digest",
+        "sample_size", "metrics_json", "approved_at", "rejected_at", "updated_at",
     )),
     "reports": ("report_id", (
         "report_id", "kind", "generated_at", "window_start", "window_end",
@@ -450,12 +469,13 @@ SCHEMA_COLUMNS: dict[str, tuple[str, tuple[str, ...]]] = {
     "events": ("event_key", (
         "event_key", "cli", "session_key", "task_id", "ts", "level", "type",
         "turn_id", "loop_id", "request_id", "call_ref", "text", "detail",
-        "updated_at",
+        "schema_version", "event_id", "updated_at",
     )),
     "runs": ("run_id", (
         "run_id", "cli", "pid", "ppid", "process_role", "cli_version",
         "node_version", "platform", "arch", "cwd", "project_id", "argv",
-        "started_at", "alive", "log_bytes", "updated_at",
+        "started_at", "ended_at", "last_heartbeat_at", "status", "exit_code",
+        "alive", "log_bytes", "updated_at",
     )),
     "models_installed": ("model_key", (
         "model_key", "name", "provider", "size_bytes", "family", "parameters",
@@ -484,6 +504,22 @@ def connect(db_path: Path | str | None = None) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
+    return conn
+
+
+def connect_readonly(db_path: Path | str) -> sqlite3.Connection:
+    """以只读 URI（mode=ro）打开**已存在**的看板库，绝不创建、绝不写。
+
+    观察层（Web/报告/统计）的专用连接：SQLite 在 ro 模式下拒一切写操作，INSERT/UPDATE
+    直接抛 OperationalError——即使某段代码误图改库，也会被驱动层挡下，而不是静默污染
+    事实。文件不存在时抛 FileNotFoundError（而不是像 connect 那样顺手建库），把「看板
+    还没采集过」如实反馈给调用方，避免误建一个空库掩盖采集失败。
+    """
+    path = Path(db_path)
+    if not path.exists():
+        raise FileNotFoundError(f"board db not found: {path}")
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
     return conn
 
 

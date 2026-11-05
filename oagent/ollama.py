@@ -25,11 +25,26 @@ ERROR_TEXT_CAP = 400
 
 
 class ModelError(Exception):
-    def __init__(self, message, status=None, retryable=False):
+    def __init__(self, message, status=None, retryable=False, error_type=None):
         super().__init__(message)
         self.message = message
         self.status = status
         self.retryable = retryable
+        self.error_type = error_type
+
+
+def model_error_type(status, text):
+    """把 HTTP 状态 / 错误文本归一为稳定的看板 error_type。"""
+    t = (text or "").lower()
+    if status == 429 or "rate limit" in t or "too many" in t:
+        return "quota_limited"
+    if "timeout" in t or "timed out" in t:
+        return "service_timeout"
+    if status is not None and 500 <= int(status) < 600:
+        return "model_unavailable"
+    if "connection refused" in t or "reset" in t or "bad response format" in t:
+        return "model_unavailable"
+    return "model_unavailable"
 
 
 # 可归类为「模型/网络失败」的异常：HTTP 状态错、连接与流错（OSError 已涵盖
@@ -204,10 +219,13 @@ class Ollama:
 
     # ---- chat --------------------------------------------------------------
     def chat(self, model, messages, tools=None, options=None, stream=True,
-             keep_alive="30m", max_attempts=3, on_attempt=None, on_delta=None):
-        """返回聚合后的响应 dict：
-        {message:{role,content,tool_calls?}, done_reason, prompt_eval_count,
-         eval_count, total_duration, prompt_eval_duration, eval_duration, attempts}
+             keep_alive="30m", max_attempts=3, on_attempt=None, on_delta=None,
+             timeout=None, deadline=None, clock=time.monotonic):
+        """返回聚合后的响应 dict（含 attempts/wall_ms）。
+
+        `timeout` 覆盖单次请求 socket 超时；`deadline` 为绝对 monotonic 截止时刻：
+        每次连接前与每次退避 sleep 前都重算剩余预算，预算耗尽不再发起新调用，
+        直接以 service_timeout 抛出，保证重试退避不会越过总 deadline。
         """
         payload = {
             "model": model,
@@ -220,12 +238,18 @@ class Ollama:
         if options:
             payload["options"] = options
 
+        base_timeout = self.timeout if timeout is None else timeout
         last_err = None
         for attempt in range(1, max_attempts + 1):
+            remaining = None if deadline is None else deadline - clock()
+            if remaining is not None and remaining <= 0:
+                raise ModelError(f"task deadline 用尽（请求前）", retryable=False,
+                                 error_type="service_timeout")
+            req_timeout = base_timeout if remaining is None else min(base_timeout, remaining)
             t0 = time.time()
             try:
-                result = (self._chat_stream(payload, on_delta) if stream
-                          else self._chat_once(payload))
+                result = (self._chat_stream(payload, on_delta, req_timeout)
+                          if stream else self._chat_once(payload, req_timeout))
                 result["attempts"] = attempt
                 result["wall_ms"] = round((time.time() - t0) * 1000, 1)
                 return result
@@ -233,32 +257,43 @@ class Ollama:
                 status, retryable, err_text = classify_failure(exc)
                 last_err = (exc if isinstance(exc, ModelError)
                             else ModelError(err_text, status=status, retryable=retryable))
+                last_err.error_type = model_error_type(status, err_text or last_err.message)
 
             retry = will_retry(retryable, attempt, max_attempts)
             if on_attempt:
                 on_attempt({
                     "attempt": attempt, "max_attempts": max_attempts,
                     "status": status, "error_message": (err_text or "")[:500],
+                    "error_type": last_err.error_type,
                     "retryable": retryable, "will_retry": retry,
                     "duration_ms": round((time.time() - t0) * 1000, 1),
                 })
             if not retry:
                 break
-            time.sleep(backoff_delay(attempt))
-        raise last_err or ModelError("unknown model failure")
+            delay = backoff_delay(attempt)
+            if deadline is not None:
+                left = deadline - clock()
+                if left <= 0:
+                    last_err.error_type = last_err.error_type or "service_timeout"
+                    break
+                delay = min(delay, left)
+            time.sleep(delay)
+        if last_err is not None and last_err.error_type is None:
+            last_err.error_type = model_error_type(last_err.status, last_err.message)
+        raise last_err or ModelError("unknown model failure", error_type="model_unavailable")
 
-    def _chat_once(self, payload):
+    def _chat_once(self, payload, timeout=None):
         """非流式：一次 POST，HTTP >=400 转 ModelError。"""
         try:
-            with self._open("/api/chat", payload) as resp:
+            with self._open("/api/chat", payload, timeout=timeout) as resp:
                 return json.loads(resp.read().decode("utf-8", "replace") or "{}")
         except urllib.error.HTTPError as exc:
             http_error(exc)
 
-    def _chat_stream(self, payload, on_delta):
+    def _chat_stream(self, payload, on_delta, timeout=None):
         """流式请求：按 NDJSON 行增量聚合，on_delta 每收到一片 content 就回调。"""
         try:
-            with self._open("/api/chat", payload) as resp:
+            with self._open("/api/chat", payload, timeout=timeout) as resp:
                 return aggregate_stream(parse_ndjson(resp), model=payload.get("model"),
                                         on_delta=on_delta)
         except urllib.error.HTTPError as exc:

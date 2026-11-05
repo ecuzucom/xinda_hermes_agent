@@ -274,20 +274,24 @@ def test_every_error_kind_has_a_label():
     assert set(errors._STATUS_KIND.values()) <= kinds, "状态码映射指向了不存在的类别"
 
 
-# ── 八态状态机口径 ──────────────────────────────────────────────────
+# ── 九态状态机口径 ──────────────────────────────────────────────────
 
 
-def test_task_statuses_are_the_eight_board_states():
-    """看板对外承诺的八个状态，多一个少一个都算口径变更。"""
+def test_task_statuses_are_the_nine_board_states():
+    """看板对外承诺的九个状态（需求口径），多一个少一个都算口径变更。"""
     assert errors.TASK_STATUSES == (
         "queued", "running", "awaiting_human", "success",
-        "failed", "interrupted", "timeout", "quota_limited")
-    assert len(errors.TASK_STATUSES) == 8
+        "failed", "interrupted", "timeout", "quota_limited", "denied")
+    assert len(errors.TASK_STATUSES) == 9
 
 
 def test_terminal_statuses_are_a_subset_and_sql_matches():
     assert set(errors.TERMINAL_STATUSES) <= set(errors.TASK_STATUSES)
     assert not (set(errors.TERMINAL_STATUSES) & {"queued", "running", "awaiting_human"})
+    # denied 是人已明确拒绝的终态，必须进分母；awaiting_human 是活跃态，不进
+    assert "denied" in errors.TERMINAL_STATUSES
+    assert "awaiting_human" not in errors.TERMINAL_STATUSES
+    assert len(errors.TERMINAL_STATUSES) == 6
     # TERMINAL_SQL 是手写字符串，必须和 TERMINAL_STATUSES 同源，否则状态机会漏判终态
     listed = set(errors.TERMINAL_SQL.strip("()").replace("'", "").split(","))
     assert listed == set(errors.TERMINAL_STATUSES)

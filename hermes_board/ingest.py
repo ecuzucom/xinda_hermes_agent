@@ -74,7 +74,7 @@ def run_ingest(conn, clis: list[str] | None = None, since_days: int = 0,
         f"(oversized={budget['oversized']})")
 
     stats = {"files": 0, "skipped": 0, "sessions": 0, "tasks": 0, "plan_tasks": 0,
-             "tool_calls": 0, "model_calls": 0, "events": 0, "parse_errors": 0}
+             "tool_calls": 0, "model_calls": 0, "events": 0, "runs": 0, "parse_errors": 0}
     stamp = now_iso()
     for sf in files:
         if not force and already_ingested(conn, sf.ref, sf.fingerprint):
@@ -120,6 +120,8 @@ def run_ingest(conn, clis: list[str] | None = None, since_days: int = 0,
                 upsert_model_call(conn, mc)
             for ev in derived["events"]:
                 upsert_event(conn, ev)
+            for run in derived["runs"]:
+                stats["runs"] += upsert(conn, "runs", run)
             stats["tasks"] += len(derived["tasks"])
             stats["tool_calls"] += len(derived["tool_calls"])
             stats["model_calls"] += len(derived["model_calls"])

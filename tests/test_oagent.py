@@ -306,7 +306,7 @@ def test_chat_retries_then_succeeds(monkeypatch):
     calls = {"n": 0}
     attempts = []
 
-    def stream_impl(payload, on_delta):
+    def stream_impl(payload, on_delta, timeout=None):
         calls["n"] += 1
         if calls["n"] < 3:
             raise ModelError("503 from ollama", status=503, retryable=True)
@@ -329,7 +329,7 @@ def test_chat_retries_then_succeeds(monkeypatch):
 def test_chat_gives_up_when_attempts_exhausted(monkeypatch):
     attempts = []
 
-    def stream_impl(payload, on_delta):
+    def stream_impl(payload, on_delta, timeout=None):
         raise ModelError("connection refused/reset: ConnectionRefusedError", retryable=True)
 
     client, sleeps = _fake_client(monkeypatch, stream_impl)
@@ -344,7 +344,7 @@ def test_chat_gives_up_when_attempts_exhausted(monkeypatch):
 def test_chat_does_not_retry_non_retryable(monkeypatch):
     attempts = []
 
-    def once_impl(payload):
+    def once_impl(payload, timeout=None):
         raise ModelError("bad request", status=400, retryable=False)
 
     client, sleeps = _fake_client(monkeypatch, once_impl=once_impl)
@@ -358,7 +358,7 @@ def test_chat_does_not_retry_non_retryable(monkeypatch):
 def test_chat_payload_shape_and_non_stream_path(monkeypatch):
     seen = {}
 
-    def once_impl(payload):
+    def once_impl(payload, timeout=None):
         seen.update(payload)
         return {"message": {"role": "assistant", "content": "ok"}, "done": True}
 
@@ -378,7 +378,8 @@ def test_client_host_trailing_slash_stripped():
 
 # ── 3. 遥测：一行一事件的 JSONL ─────────────────────────────────────
 
-REQUIRED_KEYS = {"ts", "seq", "level", "type", "data"}
+REQUIRED_KEYS = {"schema_version", "event_id", "ts", "seq", "level", "type",
+                 "session_id", "run_id", "data"}
 OPTIONAL_KEYS = {"turn_id", "loop_id", "request_id", "tool_call_id"}
 
 
@@ -403,6 +404,7 @@ def test_emit_writes_one_jsonl_line_per_event(tmp_path):
         assert REQUIRED_KEYS <= set(rec) <= REQUIRED_KEYS | OPTIONAL_KEYS
         assert isinstance(rec["data"], dict) and rec["ts"]
         assert rec["level"] in ("info", "warn", "error")
+    assert recs[0]["schema_version"] == "oagent.events.v1"
     assert "loop_id" not in recs[0] and "tool_call_id" not in recs[0]
     assert recs[1]["request_id"] == "r1" and recs[2]["tool_call_id"] == "tc-1"
     assert recs[3]["data"] == {} and recs[3]["level"] == "warn"   # 非 dict 归一成空 dict
@@ -513,7 +515,9 @@ def test_load_user_config_defaults_overrides_and_corruption(tmp_path, monkeypatc
                                     "host": "http://127.0.0.1:1"}), encoding="utf-8")
     assert config.load_user_config() == {"model": "m1", "mode": "plan", "max_steps": 5,
                                          "ctx": 1024, "temperature": 0.1,
-                                         "host": "http://127.0.0.1:1"}
+                                         "host": "http://127.0.0.1:1",
+                                         "task_timeout": config.DEFAULT_TASK_TIMEOUT_S,
+                                         "prompt_profiles": {}}
 
     cfg_file.write_text(json.dumps({"mode": "bogus"}), encoding="utf-8")
     assert config.load_user_config()["mode"] == config.DEFAULT_MODE   # 非法模式回落
@@ -641,3 +645,85 @@ def test_parser_wires_yolo_and_mode_choices():
     assert args.func is cli.cmd_run and args.task == "把测试跑绿"
     with pytest.raises(SystemExit):
         cli.build_parser().parse_args(["run", "--mode", "bogus"])   # choices 受 config.MODES 约束
+
+
+# ── 8. 路径与 shell 权限收紧（Task 5）─────────────────────────────
+def test_resolve_path_inside_ok_and_outside_raises(tmp_path):
+    root = tmp_path / "ws"
+    root.mkdir()
+    (root / "a.txt").write_text("hi", encoding="utf-8")
+    assert tools.resolve_path(str(root), "a.txt") == os.path.realpath(str(root / "a.txt"))
+    assert tools.resolve_path(str(root), "./sub/../a.txt") == os.path.realpath(str(root / "a.txt"))
+    with pytest.raises(PermissionError) as ei:
+        tools.resolve_path(str(root), "../outside.txt")
+    assert "path_outside_workspace" in str(ei.value)
+
+
+def test_resolve_path_symlink_escape_rejected(tmp_path):
+    root = tmp_path / "ws"
+    root.mkdir()
+    outside = tmp_path / "secret_dir"
+    outside.mkdir()
+    link = root / "link.txt"
+    os.symlink(str(outside / "secret.txt"), str(link))
+    with pytest.raises(PermissionError):
+        tools.resolve_path(str(root), "link.txt")
+
+
+@pytest.mark.parametrize("cmd", [
+    "cat a.txt > b.txt",          # 重定向
+    "ls && rm x",                 # 链式
+    "cat $(whoami)",              # 命令替换
+    "cat `id`",                   # 反引号
+    "cat a.txt\nrm b.txt",        # 换行
+])
+def test_is_simple_readonly_shell_rejects_composition(cmd):
+    assert tools.is_simple_readonly_shell(cmd) is False
+
+
+@pytest.mark.parametrize("cmd", ["cat file", "rg pattern .", "ls -la", "git status"])
+def test_is_simple_readonly_shell_accepts_plain_readonly(cmd):
+    assert tools.is_simple_readonly_shell(cmd) is True
+
+
+@pytest.mark.parametrize("cmd", [
+    "cat a.txt > b.txt", "ls && rm x", "cat $(whoami)", "echo hi | tee out.txt",
+])
+def test_composition_shell_not_safe_in_classify(tmp_path, cmd):
+    risk, _ = tools.classify("shell", {"command": cmd}, str(tmp_path))
+    assert risk != "safe", cmd
+
+
+@pytest.mark.parametrize("writable", ["sed", "awk", "xargs", "tee", "python3 -c"])
+def test_writable_interpreters_dropped_from_readonly_whitelist(tmp_path, writable):
+    risk, _ = tools.classify("shell", {"command": f"{writable} foo bar"}, str(tmp_path))
+    assert risk != "safe", writable
+
+
+@pytest.mark.parametrize("tool_name,args", [
+    ("read_file", {"path": "../outside.txt"}),
+    ("write_file", {"path": "../escape.txt", "content": "x"}),
+    ("edit_file", {"path": "../x", "old_string": "a", "new_string": "b"}),
+])
+def test_outside_workspace_not_allowed_by_decide(tmp_path, tool_name, args):
+    assert tools.decide(tool_name, args, str(tmp_path), "auto")[0] != "allow"
+    assert tools.decide(tool_name, args, str(tmp_path), "ask")[0] == "confirm"
+    assert tools.decide(tool_name, args, str(tmp_path), "plan")[0] == "deny"
+
+
+def test_file_handlers_reject_outside_path(tmp_path):
+    root = tmp_path / "ws"
+    root.mkdir()
+    ok, out, _ = tools.tool_read_file({"path": "../secret"}, str(root))
+    assert not ok and "工作区" in out
+    ok, out, _ = tools.tool_write_file({"path": "../escape", "content": "x"}, str(root))
+    assert not ok and "工作区" in out
+
+
+def test_handler_layer_blocks_symlink_escape(tmp_path):
+    root = tmp_path / "ws"
+    root.mkdir()
+    link = root / "link"
+    os.symlink(str(tmp_path / "outside_secret.txt"), str(link))
+    ok, out, _ = tools.tool_read_file({"path": "link"}, str(root))
+    assert not ok and "工作区" in out

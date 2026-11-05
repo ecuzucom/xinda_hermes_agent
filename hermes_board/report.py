@@ -14,21 +14,23 @@ from . import errors, states
 from .kpi import daily_trend, kpi
 from .issues import analyze as analyze_issues
 from .lessons import extract as extract_lessons
+from .lessons import strategy_stats
 from .store import fetch_all, insert_report
 from .util import dumps, now_iso, scrub_paths
 
 
-def build_summary(conn) -> dict:
+def build_summary(conn, filters: dict | None = None) -> dict:
     """一次性拉齐看板核心数据（Web 首页与报告共用）。
 
     只读：本函数被 Web 每 30s 轮询调用，绝不能写库（server 的只读契约）。
     repeat/related 打标与僵死收口发生在 states.reconcile（由 refresh/analyze 驱动），
-    这里只 SELECT 收口后的事实。
+    这里只 SELECT 收口后的事实。filters 统一走 filters.task_scope，kpi/trend 与
+    任务列表同口径（异常/收口的筛选在 Task 8 接入）。
     """
     return {
         "generated_at": now_iso(),
-        "kpi": kpi(conn),
-        "trend": daily_trend(conn),
+        "kpi": kpi(conn, filters),
+        "trend": daily_trend(conn, filters=filters),
         # states 的三个只读出口：没有它们，八态收口算出的浪费点与排队卡口就停在库里
         "states": {
             "rollup": states.rollup(conn),
@@ -36,6 +38,8 @@ def build_summary(conn) -> dict:
             "stalled_queue": states.stalled_queue(conn, limit=10),
             "recurring_failures": states.recurring_failures(conn, limit=10),
         },
+        # 策略效果快照（只读）：按 task_type/model/prompt_profile 的终态成功率对比
+        "strategy": strategy_stats(conn, filters),
         "issues": fetch_all(
             conn, "SELECT category, priority, title, occurrences, suggestion "
                   "FROM issues ORDER BY CASE priority WHEN 'high' THEN 0 "
@@ -68,7 +72,7 @@ def to_markdown(summary: dict) -> str:
     st = summary.get("states") or {}
     roll = st.get("rollup") or {}
     if roll:
-        lines += ["", "## 八态汇总（分母只算终态）"]
+        lines += ["", "## 九态汇总（分母只算终态）"]
         labels = errors.STATUS_LABEL
         lines.append("- " + "  ".join(
             f"{labels.get(s, s)}:{n}" for s, n in roll["by_status"].items()))
@@ -97,6 +101,13 @@ def to_markdown(summary: dict) -> str:
     lines += ["", "## CLI 使用分布"]
     for r in k["cli_usage"]:
         lines.append(f"- {r['cli']} × {r['n']}")
+    strat = summary.get("strategy") or []
+    if strat:
+        lines += ["", "## 策略效果对比（终态口径，按 task_type/model/profile）"]
+        for r in strat[:12]:
+            label = "/".join(x for x in (r["task_type"], r["model"], r["prompt_profile"]) if x) or "(未标注)"
+            lines.append(f"- {label}：终态 {r['terminal']} 成功 {r['success']} "
+                         f"（{r['success_rate']:.0%}），均耗 {r['avg_duration_ms']}ms")
     lines += ["", "## 问题归因（七类）"]
     for r in summary["issues"]:
         lines.append(f"- **[{r['category']}/{r['priority']}]** {scrub_paths(r['title'])}"
@@ -127,9 +138,10 @@ def to_csv(conn, table: str) -> str:
     return buf.getvalue()
 
 
-def generate(conn, out_dir: Path, kinds: tuple[str, ...] = ("md", "json")) -> list[Path]:
+def generate(conn, out_dir: Path, kinds: tuple[str, ...] = ("md", "json"),
+             filters: dict | None = None) -> list[Path]:
     """生成报告文件并登记 reports 表，返回落盘路径。"""
-    summary = build_summary(conn)
+    summary = build_summary(conn, filters)
     stamp = time.strftime("%Y%m%d_%H%M%S")
     out_dir.mkdir(parents=True, exist_ok=True)
     paths: list[Path] = []

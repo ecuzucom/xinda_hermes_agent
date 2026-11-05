@@ -41,8 +41,30 @@ def load(path: str) -> dict:
     return data
 
 
+# v1 战役方言独有的文件级字段：v2 顶层 `additionalProperties: false` 会把它判成
+# 多余属性。报错原文只说 `('scope' was unexpected)`，看不出这是方言相撞（教训 `HC-14`），
+# 所以在这里补一句归因——只认这张表、只认文件级（`@ <root>`），未知键与卡级字段都不加提示，
+# 免得提示沦为一条谁都不读的固定后缀。
+V1_ONLY_TOP_KEYS = ("scope",)
+ROOT_LEVEL = re.compile(r"@ <root>: .*Additional properties are not allowed "
+                        r"\('([A-Za-z_][A-Za-z0-9_]*)' was unexpected\)")
+
+
+def _dialect_hint(message: str) -> str:
+    match = ROOT_LEVEL.search(message)
+    if not match or match.group(1) not in V1_ONLY_TOP_KEYS:
+        return ""
+    return (f" —— 方言冲突：`{match.group(1)}` 是 v1 战役方言的文件级必填，"
+            "v2 中枢卡库请把它换成 `project: <id>`"
+            "（口径见 docs/02-card-schema.md §0 第 4 条；放宽 v2 顶层属方言裁定，"
+            "risk=human，不要改 schemas/backlog.json）")
+
+
 def validate(data: dict) -> bool:
-    util.validate(data, util.load_schema("backlog.json"), "backlog")
+    try:
+        util.validate(data, util.load_schema("backlog.json"), "backlog")
+    except ValueError as exc:
+        raise ValueError(f"{exc}{_dialect_hint(str(exc))}") from exc
     tasks = data["tasks"]
     ids = [t["id"] for t in tasks]
     dup = sorted({i for i in ids if ids.count(i) > 1})

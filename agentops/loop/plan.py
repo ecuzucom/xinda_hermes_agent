@@ -12,6 +12,8 @@
       回 `backlog` 必须带 note（否则“卡住了”会变成无声消失）。
     * 选卡顺序：风险升序（auto→confirm→human）→ 优先级降序 → id。
       “先做低风险”不是口味问题：高风险卡缺审批时会把整条流水线堵死。
+      默认上限 `max_risk="confirm"`——human 级不参与自动选卡，只由 `--next`
+      以“在等审批”的形式出声（见 `select_next`）。
 """
 import argparse
 import json
@@ -37,8 +39,9 @@ TRANSITIONS = {
 }
 
 
-def load(path=BACKLOG):
-    data = paths.load_yaml(path)
+def load(path=None):
+    """读卡库：现场 `backlog.yaml` 优先，缺失时回退入库模板（`HC-09`）。"""
+    data = paths.load_yaml_with_example(path or BACKLOG, "BACKLOG")
     validate(data)
     return data
 
@@ -86,12 +89,18 @@ def _assert_acyclic(tasks):
         visit(node, [])
 
 
-def select_next(data):
-    """下一张可开工的卡；没有则返回 None（不抛，调用方决定是“收工”还是报错）。"""
+def select_next(data, max_risk="confirm"):
+    """下一张可开工的卡；没有则返回 None（不抛，调用方决定是“收工”还是报错）。
+
+    `max_risk` 是自动闭环的风险上限，与中枢 v2 同口径：human 级卡机器没有签字
+    资格，派出去只会在 guard 处被 denied，白白烧掉一轮推理。
+    """
     done = {t["id"] for t in data["tasks"] if t["status"] == "done"}
     candidates = []
     for task in data["tasks"]:
         if task["status"] not in ("backlog", "planned"):
+            continue
+        if RISK_ORDER[task["risk_level"]] > RISK_ORDER[max_risk]:
             continue
         if any(dep not in done for dep in task["depends_on"]):
             continue
@@ -99,6 +108,17 @@ def select_next(data):
     candidates.sort(key=lambda t: (RISK_ORDER[t["risk_level"]],
                                    -int(t.get("priority", 0)), t["id"]))
     return candidates[0] if candidates else None
+
+
+def waiting_cards(data, max_risk="confirm"):
+    """被风险上限挡下、在等人类审批的卡。
+
+    没有可开工卡时调用方要用它出声，否则 `NO_TASK` 会被读成「活干完了」——
+    而真实状态是「卡在那里等签字」。
+    """
+    return [t for t in data["tasks"]
+            if t["status"] in ("backlog", "planned")
+            and RISK_ORDER[t["risk_level"]] > RISK_ORDER[max_risk]]
 
 
 def work_order(task):
@@ -209,7 +229,11 @@ def main(argv=None):
     parser.add_argument("--note", default="")
     args = parser.parse_args(argv)
 
-    data = load(args.file)
+    try:
+        data = load(args.file)
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"BACKLOG_ERROR: {exc}", file=sys.stderr)
+        return 3
     if args.check:
         counts = {}
         for task in data["tasks"]:
@@ -225,6 +249,11 @@ def main(argv=None):
     if args.next:
         task = select_next(data)
         if task is None:
+            waiting = waiting_cards(data)
+            if waiting:
+                print("NO_TASK：没有可自动开工的卡；以下 human 级卡在等审批："
+                      + ", ".join(f"{t['id']}({t['risk_level']})" for t in waiting))
+                return 0
             print("NO_TASK：没有可开工的卡（全部 done / blocked / 依赖未满足）")
             return 0
         path = write_order(task)

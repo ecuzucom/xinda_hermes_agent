@@ -572,3 +572,138 @@ def test_plan_bad_file_yields_no_rows(tmp_path):
     p.parent.mkdir(parents=True)
     p.write_text("{ not json", encoding="utf-8")
     assert parse_tasks(p) == []
+
+
+# ── 九态显式终态优先（oagent.events.v1）─────────────────────────────
+
+
+def test_explicit_denied_beats_text_inference(tmp_path):
+    """CLI 已判定 denied 终态：派生层不得用文本推断把它改写掉。"""
+    events = [
+        _ev(1, "input.prompt.submitted", data={"text_preview": "删掉生产库"}),
+        _ev(2, "turn.finished", data={"status": "denied",
+                                      "error_type": "user_denied",
+                                      "reason": "user_rejected"}),
+    ]
+    doc = _run(tmp_path, events)
+    t = derive(doc)["tasks"][0]
+    assert t["status"] == "denied"
+    assert t["error_type"] == "user_denied"
+    assert "显式终态" in t["status_reason"]
+    assert doc.status == "denied"
+
+
+def test_explicit_terminal_carries_counters_and_profile(tmp_path):
+    """turn.finished 显式计数/画像直接覆盖结构化回退值，兼容旧事件缺省。"""
+    events = [
+        _ev(1, "input.prompt.submitted", data={"text_preview": "跑长任务"}),
+        _ev(2, "turn.finished", data={
+            "status": "timeout", "error_type": "service_timeout",
+            "task_type": "batch", "prompt_profile": "strict",
+            "in_tok": 5000, "out_tok": 120, "model_req": 8, "model_fail": 2,
+            "tool_calls": 15, "tool_err": 3}),
+    ]
+    t = derive(_run(tmp_path, events))["tasks"][0]
+    assert (t["status"], t["error_type"]) == ("timeout", "service_timeout")
+    assert t["task_type"] == "batch" and t["prompt_profile"] == "strict"
+    assert t["input_tokens"] == 5000 and t["output_tokens"] == 120
+    assert t["model_count"] == 8 and t["model_error_count"] == 2
+    assert t["tool_count"] == 15 and t["tool_error_count"] == 3
+
+
+def test_each_turn_keeps_its_own_explicit_status(tmp_path):
+    """两回合各自显式终态/画像互不污染——一个 turn = 一个 task。"""
+    events = [
+        _ev(1, "input.prompt.submitted", turn="t1", data={"text_preview": "改A"}),
+        _ev(2, "turn.finished", turn="t1",
+            data={"status": "success", "task_type": "fix",
+                  "prompt_profile": "relaxed", "in_tok": 100, "out_tok": 5}),
+        _ev(3, "input.prompt.submitted", turn="t2", data={"text_preview": "测B"}),
+        _ev(4, "turn.finished", turn="t2",
+            data={"status": "failed", "error_type": "tool_execution_error",
+                  "task_type": "test", "in_tok": 200, "out_tok": 7}),
+    ]
+    tasks = derive(_run(tmp_path, events))["tasks"]
+    assert [x["turn_id"] for x in tasks] == ["t1", "t2"]
+    by_turn = {x["turn_id"]: x for x in tasks}
+    assert by_turn["t1"]["status"] == "success" and by_turn["t1"]["task_type"] == "fix"
+    assert by_turn["t1"]["input_tokens"] == 100
+    assert by_turn["t2"]["status"] == "failed"
+    assert by_turn["t2"]["error_type"] == "tool_execution_error"
+    assert by_turn["t2"]["task_type"] == "test"
+
+
+def test_legacy_abort_turn_still_interrupted(tmp_path):
+    """不带显式 status 的老 abort 事件：仍走文本推断收口为 interrupted。"""
+    events = [
+        _ev(1, "input.prompt.submitted", data={"text_preview": "干活"}),
+        _ev(2, "turn.finished", data={"reason": "abort"}),
+    ]
+    t = derive(_run(tmp_path, events))["tasks"][0]
+    assert t["status"] == "interrupted"
+    assert t["task_type"] is None and t["prompt_profile"] is None
+
+
+def test_bad_trailing_line_kept_prior_explicit_terminal(tmp_path):
+    """末行损坏被 iter_jsonl 跳过，但之前已解析的显式 denied 终态必须保留。"""
+    good = [
+        _ev(1, "input.prompt.submitted", data={"text_preview": "危险操作"}),
+        _ev(2, "turn.finished", data={"status": "denied", "error_type": "user_denied"}),
+    ]
+    p = tmp_path / "proj-x" / "sess-1" / "segments" / "run-1.jsonl"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    body = "\n".join(json.dumps(e, ensure_ascii=False) for e in good)
+    p.write_text(body + "\n{ 这是一行坏 JSON", encoding="utf-8")
+    doc = parse_segments(p, cli="qoder-cn")[0]
+    t = derive(doc)["tasks"][0]
+    assert t["status"] == "denied" and t["error_type"] == "user_denied"
+
+
+# ── run 生命周期派生 ────────────────────────────────────────────────
+
+
+def test_run_lifecycle_derives_single_run_row(tmp_path):
+    events = [
+        _ev(1, "run.started", turn="", data={"status": "running", "pid": 4321}),
+        _ev(2, "run.heartbeat", turn="", ts="2026-11-01T10:05:00Z", data={"pid": 4321}),
+        _ev(3, "run.finished", turn="", ts="2026-11-01T10:09:00Z",
+            data={"status": "completed", "alive": 0, "exit_code": 0}),
+    ] + _ok_turn(10)
+    out = derive(_run(tmp_path, events))
+    runs = out["runs"]
+    assert len(runs) == 1
+    r = runs[0]
+    assert r["run_id"] == "run-1"
+    assert r["status"] == "completed" and r["alive"] == 0 and r["exit_code"] == 0
+    assert r["pid"] == 4321
+    assert r["started_at"] == "2026-11-01T10:00:00"
+    assert r["ended_at"] == "2026-11-01T10:09:00"
+    assert r["last_heartbeat_at"] == "2026-11-01T10:05:00"
+
+
+def test_run_without_finished_row_keeps_alive(tmp_path):
+    """崩溃场景：没有 run.finished → ended_at 为空、alive 保持 1，交看板 reconcile 收口。"""
+    events = [
+        _ev(1, "run.started", turn="", data={"status": "running", "pid": 99}),
+        _ev(2, "run.heartbeat", turn="", ts="2026-11-01T10:03:00Z", data={"pid": 99}),
+    ] + _ok_turn(10)
+    r = derive(_run(tmp_path, events))["runs"][0]
+    assert r["alive"] == 1 and r["status"] == "running"
+    assert r["ended_at"] is None
+    assert r["last_heartbeat_at"] == "2026-11-01T10:03:00"
+
+
+def test_run_rows_persist_and_migrate(tmp_path):
+    """run 行落库幂等，新列（status/ended_at/last_heartbeat_at/exit_code）写进真列。"""
+    conn = _db(tmp_path)
+    row = {"run_id": "r-x", "cli": "oagent", "status": "completed", "alive": 0,
+           "exit_code": 0, "ended_at": "2026-11-01T10:09:00",
+           "last_heartbeat_at": "2026-11-01T10:05:00"}
+    assert upsert(conn, "runs", row) == 1
+    assert upsert(conn, "runs", row) == 1
+    conn.commit()
+    assert conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 1
+    got = fetch_one(conn, "SELECT * FROM runs WHERE run_id='r-x'")
+    assert got["status"] == "completed" and got["ended_at"] == "2026-11-01T10:09:00"
+    assert got["last_heartbeat_at"] == "2026-11-01T10:05:00"
+    conn.close()

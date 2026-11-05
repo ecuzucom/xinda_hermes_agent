@@ -17,6 +17,7 @@ from pathlib import Path
 
 from . import __version__
 from . import sources as sources_mod
+from .filters import clean_filters
 from .ingest import run_ingest
 from .kpi import kpi
 from .report import generate, refresh, to_csv
@@ -26,6 +27,25 @@ from .util import dumps
 
 def _split_clis(value: str) -> list[str]:
     return [c.strip() for c in value.split(",") if c.strip()]
+
+
+def _add_filter_args(p) -> None:
+    """给子命令挂上与 FILTER_KEYS 同名的筛选参数（连字符写法）。"""
+    p.add_argument("--cli", default="")
+    p.add_argument("--status", default="")
+    p.add_argument("--model", default="")
+    p.add_argument("--tool", default="", help="匹配工具名或类别（如 Bash / shell）")
+    p.add_argument("--task-type", default="", dest="task_type")
+    p.add_argument("--prompt-profile", default="", dest="prompt_profile")
+    p.add_argument("--project", default="")
+    p.add_argument("--since", default="", help="YYYY-MM-DD（含）")
+    p.add_argument("--until", default="", help="YYYY-MM-DD（含当天）")
+
+
+def _filters_from(args) -> dict:
+    return clean_filters({k: getattr(args, k, "") for k in
+                          ("cli", "status", "model", "tool", "task_type",
+                           "prompt_profile", "project", "since", "until")})
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -45,10 +65,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-analyze", action="store_true", help="采集后不跑归因/经验")
     p = sub.add_parser("analyze", help="归因 + 经验提炼")
     p = sub.add_parser("kpi", help="打印核心指标")
-    p.add_argument("--cli", default="")
-    p.add_argument("--status", default="")
-    p.add_argument("--since", default="", help="YYYY-MM-DD")
+    _add_filter_args(p)
     p = sub.add_parser("report", help="生成报告")
+    _add_filter_args(p)
     p.add_argument("--out", default=str(Path(DEFAULT_DB).parent / "reports"))
     p.add_argument("--format", default="md,json", help="逗号分隔 md/json")
     p = sub.add_parser("export", help="导出 CSV 到 stdout")
@@ -60,6 +79,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--host", default="127.0.0.1")
 
     args = ap.parse_args(argv)
+
+    # serve 是纯只读观察：不建库、不 init_db，缺失库交给 server.serve 如实报错
+    if args.cmd == "serve":
+        from .server import serve
+        serve(args.db, host=args.host, port=args.port)
+        return 0
+
     conn = connect(args.db)
     init_db(conn)
 
@@ -76,19 +102,14 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "analyze":
         print(dumps(refresh(conn)))
     elif args.cmd == "kpi":
-        print(dumps(kpi(conn, {"cli": args.cli, "status": args.status,
-                               "since": args.since})))
+        print(dumps(kpi(conn, _filters_from(args))))
     elif args.cmd == "report":
         refresh(conn)
-        paths = generate(conn, Path(args.out), tuple(_split_clis(args.format)))
+        paths = generate(conn, Path(args.out), tuple(_split_clis(args.format)),
+                         filters=_filters_from(args))
         print(dumps([str(p) for p in paths]))
     elif args.cmd == "export":
         sys.stdout.write(to_csv(conn, args.table))
-    elif args.cmd == "serve":
-        from .server import serve
-        conn.close()
-        serve(args.db, host=args.host, port=args.port)
-        return 0
     conn.close()
     return 0
 

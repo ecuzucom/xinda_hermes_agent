@@ -1,7 +1,7 @@
 """任务卡状态机：选卡顺序 / 状态推进 / blocked 必须带 note / 工单字段。"""
 import pytest
 
-from agentops_hub import plan, util
+from agentops_hub import loop, plan, util
 
 
 def _backlog(tmp_path, tasks):
@@ -64,3 +64,55 @@ def test_cycle_rejected(hub_env, tmp_path):
     tasks = [_task("T-A", deps=["T-B"]), _task("T-B", deps=["T-A"])]
     with pytest.raises(ValueError, match="成环"):
         plan.load(_backlog(tmp_path, tasks))
+
+
+# --------------------------------------------- v1/v2 文件级方言冲突要能被归因（HC-14）
+#
+# 三条战线台账都是 v1 文件头（`scope` 必填），喂给 v2 中枢校验时 schema 只会说
+# `Additional properties are not allowed ('scope' was unexpected)`——读的人分不出
+# 这是「方言撞了」还是「手滑多写一个键」，于是中枢体检对项目台账覆盖率 0/3 长期无人看懂。
+# 这里只补**报错口径**，不动 `schemas/backlog.json`（放宽顶层属方言裁定，risk=human）。
+
+def _v1_head(tmp_path, extra="scope"):
+    path = tmp_path / "backlog.yaml"
+    util.dump_yaml(str(path), {"version": "1.0", extra: "demo-zy",
+                               "tasks": [_task("T-A")]})
+    return str(path)
+
+
+def test_v1_scope_rejected_with_dialect_hint(hub_env, tmp_path):
+    with pytest.raises(ValueError) as exc:
+        plan.load(_v1_head(tmp_path))
+    msg = str(exc.value)
+    assert "'scope' was unexpected" in msg, msg
+    assert "02-card-schema.md" in msg, msg      # 指向口径，不让人猜
+    assert "project:" in msg, msg               # 给出改法而不是只报失败
+
+
+def test_unrelated_unknown_key_has_no_dialect_hint(hub_env, tmp_path):
+    """反向断言：提示只认已知的 v1 字段，否则它会变成一条谁都不读的固定后缀。"""
+    with pytest.raises(ValueError) as exc:
+        plan.load(_v1_head(tmp_path, extra="scop"))
+    assert "02-card-schema.md" not in str(exc.value)
+
+
+def test_check_all_surfaces_dialect_hint(hub_env, repo, capsys):
+    """体检行是操作者唯一会读的那一行，归因必须一路带到 `FAIL <pid> backlog` 里。"""
+    ledger = hub_env / "agentops" / "loop" / "backlog.yaml"
+    ledger.parent.mkdir(parents=True)
+    util.dump_yaml(str(ledger), {"version": "1.0", "scope": "demo",
+                                 "tasks": [_task("T-A")]})
+    util.dump_yaml(util.p("projects.yaml"), {
+        "version": "1.0",
+        "projects": [{
+            "id": "demo",
+            "repo": str(repo),
+            "policy": "policies/demo.yaml",
+            "backlog": "agentops/loop/backlog.yaml",
+            "lessons": "projects/demo/lessons.yaml",
+        }],
+    })
+    assert loop.check_all() == 1
+    out = capsys.readouterr().out
+    assert "FAIL demo backlog" in out, out
+    assert "02-card-schema.md" in out, out

@@ -5,7 +5,12 @@
 > 机器可判定的部分在 [`../gate/fileops_gate.sh`](../gate/fileops_gate.sh) 与
 > [`../agentops_hub/guard.py`](../agentops_hub/guard.py)；本文是这些规则背后的**事故清单**。
 > 每条规则末尾的「事故」一句话说明它为什么存在——规则可以改，教训不能忘。
-> 本文件不写任何机器绝对路径；路径类口径一律去 `policies/*.yaml` 与 `projects.yaml` 里查。
+> 本文件不写任何机器绝对路径；入库的路径类口径去 `policies/*.yaml` 与 `schemas/` 里查，
+> 本机接线（哪个仓、跑哪些门禁命令）在 `projects.yaml`——它是 gitignore 的现场文件，
+> 裸克隆没有，字段口径看 `templates/projects.example.yaml`（`01` §4 第三条配套规则）。
+> ⚠ 但「去 `policies/*.yaml` 查」有个前提：`tiers` 之外的 `redlines`/`safety_paths`/`trailers`
+> 三段在守卫侧是 `.get(..., 空)` 读的，**整段缺失就等于这两类判据不存在**（不是报错，是判 `ok`）。
+> 本仓三条战线实测就缺这三段，机制与复算命令记在 `HC-18` 与 `07-adoption-guide.md` 第 2 步的 ⚠。
 
 R1~R11 的顺序不是优先级，是"一张卡的生命周期顺序"：派单前（R1/R4/R9/R10）→
 执行中（R2/R3/R5/R6）→ 合入前（R2/R8）→ 通道治理（R7/R11）。
@@ -143,8 +148,8 @@ gate/fileops_gate.sh yaml <file...>
 
 | 套件 | 命令 | 实测输出（2026-11-04） | 门槛 |
 |---|---|---|---|
-| v2 中枢 golden | `python3 -m agentops_hub.evals` | `EVALS_OK total=12 deny=9 min_deny_ok=True` | must-deny ≥ 6（`evals/cases/`，12 个文件） |
-| v1 项目内 | `python3 -m agentops.evals.run` | `AGENT_EVAL_OK cases=14 deny=10` | allow 3 + deny 10 + warn 1（`agentops/evals/cases/` 四个 YAML） |
+| v2 中枢 golden | `python3 -m agentops_hub.evals` | `EVALS_OK total=12 deny=9 min_deny_ok=True` | must-deny ≥ 6（`ls -1 evals/cases \| wc -l` → 12） |
+| v1 项目内 | `python3 -m agentops.evals.run` | `AGENT_EVAL_OK cases=14 deny=10` | allow 3 + deny 10 + warn 1（`ls -1 agentops/evals/cases/*.y*ml \| wc -l` → 4） |
 
 两条纪律：
 

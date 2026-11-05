@@ -152,8 +152,30 @@ def _abnormal_finish(turn: list[Event]) -> str:
     return ""
 
 
+def _explicit_terminal(turn: list[Event]) -> tuple[str, str]:
+    """本轮 turn.finished 显式声明的 (status, error_type)；无显式终态则返回 ('','')。
+
+    oagent.events.v1 在执行侧就写好九态终态与稳定 error_type，这是唯一权威；派生
+    层一旦看到合法显式终态就不再靠文本推断，避免看板与 CLI 结果口径漂移。
+    """
+    for ev in reversed(turn):
+        if ev.type != "turn.finished":
+            continue
+        req = ev.req or {}
+        status = str(req.get("status") or "")
+        if status in errors.TASK_STATUSES:
+            return status, str(req.get("error_type") or "")
+    return "", ""
+
+
 def _status_of(turn: list[Event], err_kinds: list[str], doc: SessionDoc) -> tuple[str, str]:
-    """八态判定，返回 (状态, 判定依据)。依据必须可读，否则看板上的状态无法被质疑。"""
+    """九态判定，返回 (状态, 判定依据)。依据必须可读，否则看板上的状态无法被质疑。"""
+    # 显式终态优先：CLI 已经判定的九态绝不被文本推断覆盖（denied/timeout/failed 等）。
+    ex_status, ex_err = _explicit_terminal(turn)
+    if ex_status and ex_status != "queued":
+        if ex_err:
+            return ex_status, f"turn.finished 显式终态 {ex_status}（归因 {ex_err}）"
+        return ex_status, f"turn.finished 显式终态 {ex_status}"
     if _unresolved_permissions(turn):
         return "awaiting_human", "permission.requested 未见同 call_ref 的 permission.resolved"
     last_assist = next((e for e in reversed(turn) if e.role == "assistant"), None)
@@ -271,6 +293,29 @@ def _model_row(doc: SessionDoc, task_id: str, ev: Event, idx: int, stamp: str) -
     }
 
 
+def _run_rows(doc: SessionDoc, stamp: str) -> list[dict]:
+    """run 生命周期归一为一行（仅事件流源有 run_data）；无则空列表。
+
+    run_id 主键：一行代表一次进程生命周期。没拿到 run.finished（崩溃）时 ended_at 为空、
+    alive 保持 1，由看板 reconcile 按心跳新鲜度收口。
+    """
+    rd = doc.run_data or {}
+    if not rd.get("run_id"):
+        return []
+    return [{
+        "run_id": str(rd["run_id"])[:180], "cli": doc.cli,
+        "pid": rd.get("pid"), "alive": int(rd.get("alive") or 0),
+        "project_id": doc.project or None, "cwd": doc.cwd or None,
+        "cli_version": doc.cli_version or None,
+        "started_at": rd.get("started_at") or doc.started_at or None,
+        "ended_at": rd.get("ended_at") or None,
+        "last_heartbeat_at": rd.get("last_heartbeat_at") or doc.last_event_at or None,
+        "status": rd.get("status") or None,
+        "exit_code": rd.get("exit_code"),
+        "updated_at": stamp,
+    }]
+
+
 def _event_rows(doc: SessionDoc, task_id: str, turn: list[Event],
                 stamp: str) -> list[dict]:
     """过程事件留档：失败堆栈、人工审批、上下文压缩的证据链。"""
@@ -291,7 +336,10 @@ def _event_rows(doc: SessionDoc, task_id: str, turn: list[Event],
                            if k in ("status", "exit_code", "aborted", "output_chars",
                                     "duration_ms", "permission_source", "allowed")})
         rows.append({
-            "event_key": f"{task_id}:e{pos}"[:180],
+            "event_key": (f"{task_id}:{ev.event_id}"[:180] if ev.event_id
+                          else f"{task_id}:e{pos}"[:180]),
+            "schema_version": ev.schema_version or None,
+            "event_id": ev.event_id or None,
             "cli": doc.cli, "session_key": doc.session_key, "task_id": task_id,
             "ts": ev.ts, "level": ev.level or ("error" if ev.is_error else "info"),
             "type": ev.type or ev.kind, "turn_id": ev.turn_id or None,
@@ -307,7 +355,7 @@ def _event_rows(doc: SessionDoc, task_id: str, turn: list[Event],
 def derive(doc: SessionDoc) -> dict[str, list[dict]]:
     """一个会话 → {tasks, tool_calls, model_calls, events}（可直接 upsert）。"""
     out: dict[str, list[dict]] = {"tasks": [], "tool_calls": [], "model_calls": [],
-                                  "events": []}
+                                  "events": [], "runs": []}
     stamp = now_iso()
 
     for seq, (turn_id, turn) in enumerate(_turns(doc), 1):
@@ -369,6 +417,19 @@ def derive(doc: SessionDoc) -> dict[str, list[dict]]:
         if err_events:
             last = err_events[-1]
             err_text = last.error_text or last.text or ""
+        # 显式终态携带的归因/画像/计数（oagent.events.v1）：只覆盖显式提供过的字段，
+        # 缺省时仍回退到从结构化行算出的值，兼容不带这些字段的老事件。
+        fin_req = next(((e.req or {}) for e in reversed(turn)
+                        if e.type == "turn.finished"), {})
+        started_req = next(((e.req or {}) for e in turn if e.type == "turn.started"), {})
+        ex_err_type = str(fin_req.get("error_type") or "")
+        task_type = (str(fin_req.get("task_type") or started_req.get("task_type") or "")
+                     or None)
+        prompt_profile = (str(fin_req.get("prompt_profile")
+                              or started_req.get("prompt_profile") or "") or None)
+
+        def _pick(exp, fallback):
+            return exp if exp is not None else fallback
 
         instruction = (user_ev.text if user_ev else doc.title) or ""
         loop_count = sum(1 for e in turn if e.type == "loop.iteration.started")
@@ -405,6 +466,7 @@ def derive(doc: SessionDoc) -> dict[str, list[dict]]:
             "session_id": doc.session_id or None, "cli": doc.cli, "seq": seq,
             "run_id": doc.run_id or None, "turn_id": turn_id or None,
             "origin": "turn", "project": doc.project or None,
+            "task_type": task_type, "prompt_profile": prompt_profile,
             "instruction_digest": digest(instruction),
             "instruction_head": head(instruction, 160),
             "title": head(instruction or doc.title, 240) or None,
@@ -414,9 +476,9 @@ def derive(doc: SessionDoc) -> dict[str, list[dict]]:
             "duration_ms": dur,
             "status": status, "status_reason": status_reason,
             "source_status": doc.status or None,
-            "error_type": err_kinds[-1] if err_kinds else "",
-            "error_fingerprint": (digest(f"{doc.cli}:{err_kinds[-1]}:{head(err_text, 80)}")
-                                  if err_kinds else ""),
+            "error_type": _pick(ex_err_type or None, err_kinds[-1] if err_kinds else ""),
+            "error_fingerprint": (digest(f"{doc.cli}:{(err_kinds[-1] if err_kinds else ex_err_type)}:{head(err_text, 80)}")
+                                  if (err_kinds or ex_err_type) else ""),
             "error_detail": head(err_text, 600) or None,
             "detail": json.dumps(detail, ensure_ascii=False, default=str)[:1600],
             "needs_human": 1 if status == "awaiting_human" else 0,
@@ -425,15 +487,19 @@ def derive(doc: SessionDoc) -> dict[str, list[dict]]:
             "model": doc.model or None, "provider": doc.provider or None,
             "permission_mode": doc.permission_mode or None,
             "is_subagent": int(bool(doc.is_subagent)),
-            "input_tokens": sum(e.input_tokens or 0 for e in assist),
-            "output_tokens": sum(e.output_tokens or 0 for e in assist),
+            "input_tokens": _pick(fin_req.get("in_tok"),
+                                  sum(e.input_tokens or 0 for e in assist)),
+            "output_tokens": _pick(fin_req.get("out_tok"),
+                                   sum(e.output_tokens or 0 for e in assist)),
             "cache_read_tokens": sum((e.req or {}).get("cache_read") or 0 for e in assist),
             "cache_write_tokens": sum((e.req or {}).get("cache_write") or 0 for e in assist),
             "tokens_before_compact": max(compactions) if compactions else 0,
-            "tool_count": len(tool_rows),
-            "tool_error_count": sum(1 for r in tool_rows if r["is_error"]),
-            "model_count": len(model_rows),
-            "model_error_count": sum(1 for m in model_rows if m["error_type"]),
+            "tool_count": _pick(fin_req.get("tool_calls"), len(tool_rows)),
+            "tool_error_count": _pick(fin_req.get("tool_err"),
+                                      sum(1 for r in tool_rows if r["is_error"])),
+            "model_count": _pick(fin_req.get("model_req"), len(model_rows)),
+            "model_error_count": _pick(fin_req.get("model_fail"),
+                                       sum(1 for m in model_rows if m["error_type"])),
             "error_count": len(err_events),
             "exit_code": exit_code,
             "loop_count": loop_count, "num_turns": num_turns,
@@ -441,6 +507,7 @@ def derive(doc: SessionDoc) -> dict[str, list[dict]]:
                 1 for e in turn if e.role == "user"
                 and (e.text or "").strip().lower() in _CONTINUATION),
             "outcome_summary": head(doc.output_summary
+                                    or fin_req.get("answer")
                                     or (assist[-1].text if assist else ""), 200) or None,
             "archived": 1 if doc.archived else 0,
             "updated_at": stamp,
@@ -449,4 +516,5 @@ def derive(doc: SessionDoc) -> dict[str, list[dict]]:
         out["model_calls"].extend(model_rows)
         out["events"].extend(_event_rows(doc, task_id, turn, stamp))
 
+    out["runs"] = _run_rows(doc, stamp)
     return out

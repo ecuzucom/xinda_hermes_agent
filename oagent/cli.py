@@ -23,6 +23,26 @@ def _ollama(args):
     return Ollama(host=host, timeout=config.REQUEST_TIMEOUT_S), cfg
 
 
+def _turn_kwargs(args, cfg):
+    """从命令行与配置解析任务画像、总 deadline、提示词 profile。
+
+    未知 prompt_profile 硬失败（不静默回退 default），返回 (kwargs, err)；
+    err 非空时调用方应报错退出。
+    """
+    profile = getattr(args, "prompt_profile", None) or "default"
+    try:
+        text = config.prompt_profile_text(profile, cfg["prompt_profiles"])
+    except ValueError as e:
+        return None, str(e)
+    timeout = getattr(args, "timeout_sec", None) or cfg["task_timeout"]
+    return {
+        "task_timeout_s": float(timeout),
+        "task_type": getattr(args, "task_type", None) or "general",
+        "prompt_profile": profile,
+        "prompt_profile_text": text,
+    }, None
+
+
 def _banner(agent):
     s = agent.session
     print(f"oagent {config.VERSION} | 模型 {agent.model} | 模式 {agent.mode} | "
@@ -32,6 +52,10 @@ def _banner(agent):
 
 def cmd_chat(args):
     ollama, cfg = _ollama(args)
+    turn_kwargs, err = _turn_kwargs(args, cfg)
+    if err:
+        print(f"错误: {err}", file=sys.stderr)
+        return 1
     model = args.model or cfg["model"]
     mode = "auto" if args.yolo else (args.mode or cfg["mode"])
     if args.resume:
@@ -42,7 +66,7 @@ def cmd_chat(args):
                   max_steps=args.max_steps or cfg["max_steps"],
                   ctx=args.ctx or cfg["ctx"],
                   temperature=args.temp if args.temp is not None else cfg["temperature"],
-                  echo_events=args.events)
+                  echo_events=args.events, **turn_kwargs)
     _banner(agent)
     while True:
         try:
@@ -93,6 +117,10 @@ def cmd_chat(args):
 
 def cmd_run(args):
     ollama, cfg = _ollama(args)
+    turn_kwargs, err = _turn_kwargs(args, cfg)
+    if err:
+        print(f"错误: {err}", file=sys.stderr)
+        return 1
     model = args.model or cfg["model"]
     mode = "auto" if args.yolo else (args.mode or cfg["mode"])
     task = args.task
@@ -113,7 +141,7 @@ def cmd_run(args):
                   ctx=args.ctx or cfg["ctx"],
                   temperature=args.temp if args.temp is not None else cfg["temperature"],
                   interactive=not args.non_interactive, quiet=quiet,
-                  echo_events=args.events and not quiet)
+                  echo_events=args.events and not quiet, **turn_kwargs)
     if not quiet:
         print(f"[oagent] 会话 {sess.sid[:8]} | 模型 {model} | 模式 {mode}")
         print(f"[oagent] 任务: {task[:200]}")
@@ -198,144 +226,117 @@ def cmd_models(args):
 
 
 def cmd_reflect(args):
-    """任务后反思：让模型从会话轨迹提炼结构化经验，写入 lessons/candidates。"""
+    """任务后反思：先采集+分析 oagent 自己的遥测，再把派生证据交给模型提炼经验。
+
+    组合根纪律：`hermes_board.reflection` 不反向依赖 ollama，chat_fn 由这里注入；
+    产物一律以 source=model_reflection 的 candidate 落 SQLite，等人工 approve 才进提示词。
+    """
+    from hermes_board import reflection
+    from hermes_board.ingest import run_ingest
+    from hermes_board.report import refresh
+    from hermes_board.store import DEFAULT_DB, connect, fetch_one, init_db
+
     ollama, cfg = _ollama(args)
+    model = args.model or cfg["model"]
+
+    def chat_fn(prompt):
+        try:
+            resp = ollama.chat(model, [{"role": "user", "content": prompt}],
+                               stream=False,
+                               options={"temperature": 0.2, "num_ctx": 8192},
+                               max_attempts=1)
+        except Exception as e:  # noqa: BLE001 - 模型不可达只反馈失败，不伪造经验
+            print(f"反思模型调用失败: {e}", file=sys.stderr)
+            return ""
+        return (resp.get("message") or {}).get("content") or ""
+
+    db = args.db or str(DEFAULT_DB)
+    conn = connect(db)
+    init_db(conn)
+    run_ingest(conn, clis=["oagent"])
+    refresh(conn)
+
     sid = args.session
     if not sid or sid == "last":
-        rows = list_sessions(limit=1)
-        if not rows:
-            print("没有可反思的会话")
-            return 1
-        sid = rows[0]["session_id"]
-    else:
-        rows = [r for r in list_sessions(limit=100) if r["session_id"].startswith(sid)]
-        if rows:
-            sid = rows[0]["session_id"]
-    sess_dir = os.path.join(config.SESSIONS_DIR, sid)
-    msgs_path = os.path.join(sess_dir, "messages.jsonl")
-    if not os.path.isfile(msgs_path):
-        print(f"会话转录不存在: {sid}")
+        row = fetch_one(conn, "SELECT session_id FROM tasks WHERE cli='oagent' "
+                              "AND session_id IS NOT NULL AND session_id<>'' "
+                              "ORDER BY started_at DESC LIMIT 1")
+        sid = row["session_id"] if row else None
+    wrote = reflection.reflect(conn, chat_fn, session_id=sid)
+    conn.close()
+    if not wrote:
+        print("没有生成新的经验候选（模型未按合同返回或无可反思任务）")
         return 1
-    with open(msgs_path, encoding="utf-8") as fh:
-        lines = fh.readlines()
-    digest = []
-    for line in lines[:200]:
-        try:
-            m = json.loads(line)
-            content = str(m.get("content") or "").replace("\n", " ")[:400]
-            tc = m.get("tool_calls")
-            if tc:
-                names = [t.get("function", {}).get("name") for t in tc]
-                digest.append(f"[assistant→工具] {names} {content[:120]}")
-            else:
-                digest.append(f"[{m.get('role')}] {content}")
-        except Exception:
-            continue
-    # 事件统计
-    ev_stats = {"tool_err": 0, "model_fail": 0, "denied": 0, "turns": 0}
-    for seg in glob.glob(os.path.join(config.LOGS_ROOT, "*", sid, "segments", "*.jsonl")):
-        with open(seg, encoding="utf-8") as fh:
-            for line in fh:
-                try:
-                    e = json.loads(line)
-                except Exception:
-                    continue
-                t = e.get("type")
-                if t == "tool.execution.finished":
-                    d = e.get("data") or {}
-                    if d.get("status") == "error":
-                        ev_stats["tool_err"] += 1
-                    elif d.get("status") == "denied":
-                        ev_stats["denied"] += 1
-                elif t == "model.request.attempt_failed":
-                    ev_stats["model_fail"] += 1
-                elif t == "turn.finished":
-                    ev_stats["turns"] += 1
-
-    prompt = (
-        "你是 agent 执行经验提炼器。根据下面一次 oagent 会话的执行轨迹，"
-        "提炼 1-5 条可复用经验教训。关注：失败与重试的原因、浪费的步骤、"
-        "有效的策略、工具使用技巧、应固化的规则。\n"
-        "只输出 JSON 数组，不要其他文字，格式：\n"
-        '[{"category":"pitfall|best_practice|recommendation|process",'
-        '"title":"一句话标题","body":"具体经验描述(中文,≤200字)","confidence":0.0到1.0}]\n\n'
-        f"会话统计: {json.dumps(ev_stats, ensure_ascii=False)}\n\n"
-        "执行轨迹:\n" + "\n".join(digest[-120:]))
-    try:
-        resp = ollama.chat(args.model or cfg["model"],
-                           [{"role": "user", "content": prompt}],
-                           stream=False, options={"temperature": 0.2, "num_ctx": 8192},
-                           max_attempts=1)
-        text = (resp.get("message") or {}).get("content") or ""
-    except Exception as e:
-        print(f"反思失败: {e}", file=sys.stderr)
-        return 1
-    m = __import__("re").search(r"\[[\s\S]*\]", text)
-    if not m:
-        print("模型未返回有效 JSON：", text[:300])
-        return 1
-    try:
-        lessons = json.loads(m.group(0))
-    except Exception as e:
-        print(f"JSON 解析失败: {e}\n{text[:300]}")
-        return 1
-    os.makedirs(os.path.join(config.LESSONS_DIR, "candidates"), exist_ok=True)
-    out_path = os.path.join(config.LESSONS_DIR, "candidates",
-                            f"{time.strftime('%Y%m%d')}-{sid[:8]}.json")
-    records = [{
-        "category": l.get("category", "other"), "destination": "promoted.md",
-        "title": l.get("title"), "body": l.get("body"),
-        "confidence": l.get("confidence", 0.5),
-        "evidence": [{"file": f"~/.oagent/sessions/{sid}/messages.jsonl", "lines": "全轨迹"}],
-        "source": "oagent-reflect", "session_id": sid,
-        "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
-    } for l in lessons if isinstance(l, dict) and l.get("title")]
-    with open(out_path, "w", encoding="utf-8") as fh:
-        json.dump(records, fh, ensure_ascii=False, indent=1)
-    print(f"已提炼 {len(records)} 条经验 → {out_path}")
-    for r in records:
-        print(f"  [{r['category']}] {r['title']} (conf={r['confidence']})")
-    print("提示: oagent lessons --promote <序号> 可固化到系统提示词")
+    print(f"已提炼 {len(wrote)} 条经验候选 → {db} (status=candidate)")
+    for r in wrote:
+        print(f"  [{r['kind']}] {r['pattern']} (conf={r['confidence']}) <{r['lesson_id']}>")
+    print("提示: oagent lessons --approve <lesson_id> 固化进系统提示词")
     return 0
 
 
-def cmd_lessons(args):
+def _migrate_legacy_candidates(conn):
+    """把旧版 `lessons/candidates/*.json` 只读迁移进 SQLite（按内容指纹去重，不回写旧文件）。"""
+    from hermes_board.lessons import add_legacy_candidate
+
     cand_dir = os.path.join(config.LESSONS_DIR, "candidates")
-    files = sorted(glob.glob(os.path.join(cand_dir, "*.json")))
-    all_c = []
-    for fp in files:
+    n = 0
+    for fp in sorted(glob.glob(os.path.join(cand_dir, "*.json"))):
         try:
             with open(fp, encoding="utf-8") as fh:
                 data = json.load(fh)
-            for item in (data if isinstance(data, list) else [data]):
-                item["_file"] = os.path.basename(fp)
-                all_c.append(item)
-        except Exception:
+        except Exception:  # noqa: BLE001 - 坏文件跳过，不拖垮整轮
             continue
-    if args.promote:
-        idx = args.promote - 1
-        if idx < 0 or idx >= len(all_c):
-            print(f"序号超出范围（共 {len(all_c)} 条候选）")
+        for item in (data if isinstance(data, list) else [data]):
+            if isinstance(item, dict) and add_legacy_candidate(conn, item):
+                n += 1
+    conn.commit()
+    return n
+
+
+def cmd_lessons(args):
+    """查看/审批经验：统一读 SQLite，旧 JSON 只读迁移，approve/reject 重建 promoted.md。"""
+    from hermes_board import reflection
+    from hermes_board.store import DEFAULT_DB, connect, fetch_all, init_db
+
+    db = args.db or str(DEFAULT_DB)
+    conn = connect(db)
+    init_db(conn)
+    _migrate_legacy_candidates(conn)
+
+    if args.approve or args.reject:
+        lesson_id = args.approve or args.reject
+        status = "approved" if args.approve else "rejected"
+        try:
+            reflection.review_lesson(conn, lesson_id, status)
+        except KeyError:
+            print(f"经验不存在: {lesson_id}", file=sys.stderr)
+            conn.close()
             return 1
-        item = all_c[idx]
-        os.makedirs(config.LESSONS_DIR, exist_ok=True)
-        with open(config.PROMOTED_LESSONS, "a", encoding="utf-8") as fh:
-            fh.write(f"\n- [{item.get('category')}] {item.get('title')}: "
-                     f"{item.get('body')}\n")
-        print(f"已固化到 {config.PROMOTED_LESSONS}: {item.get('title')}")
+        # 从 approved 行原子重建 promoted.md：去重、受 cap 约束、rejected 不进
+        config.write_promoted(reflection.promoted_markdown(conn))
+        verb = "批准" if status == "approved" else "否决"
+        print(f"已{verb}: {lesson_id} → promoted.md 已重建")
+        conn.close()
         return 0
-    print(f"== 候选经验（{len(all_c)} 条，来自 oagent reflect）==")
-    for i, item in enumerate(all_c, 1):
-        print(f" {i:>3}. [{item.get('category')}] {item.get('title')} "
-              f"(conf={item.get('confidence')}) <{item.get('_file')}>")
-        if args.verbose:
-            print(f"      {item.get('body')}")
-    if os.path.isfile(config.PROMOTED_LESSONS):
-        with open(config.PROMOTED_LESSONS, encoding="utf-8") as fh:
-            text = fh.read().strip()
-        print(f"\n== 已固化经验（注入系统提示词）==\n{text}")
+
+    if args.status:
+        rows = fetch_all(conn, "SELECT * FROM lessons WHERE status=? "
+                               "ORDER BY confidence DESC, created_at", (args.status,))
     else:
-        print("\n(尚无已固化经验)")
+        rows = fetch_all(conn, "SELECT * FROM lessons "
+                               "ORDER BY status, confidence DESC, created_at")
+    print(f"== 经验（{len(rows)} 条，来自 SQLite lessons）==")
+    for r in rows:
+        print(f" {r['lesson_id']} [{r['status']}] ({r['confidence']}) "
+              f"{r['kind']}: {r['title'] or r['pattern']}")
+        if args.verbose and r.get("body"):
+            print(f"      {r['body']}")
+    promoted = reflection.promoted_markdown(conn)
+    if promoted:
+        print(f"\n== 已批准经验（注入系统提示词）==\n{promoted}")
+    else:
+        print("\n(尚无已批准经验)")
+    conn.close()
     return 0
 
 
@@ -355,6 +356,12 @@ def build_parser():
         sp.add_argument("--max-steps", type=int, help="单回合最大工具循环步数")
         sp.add_argument("--ctx", type=int, help="模型上下文窗口 num_ctx")
         sp.add_argument("--temp", type=float, help="采样温度")
+        sp.add_argument("--timeout-sec", dest="timeout_sec", type=float,
+                        help="本回合总 deadline（秒），默认 1800，可用 OAGENT_TASK_TIMEOUT 覆盖")
+        sp.add_argument("--task-type", dest="task_type",
+                        help="任务规范化画像（默认 general）")
+        sp.add_argument("--prompt-profile", dest="prompt_profile",
+                        help="config.json prompt_profiles 里的命名策略（未知则硬失败）")
         sp.add_argument("--events", action="store_true", help="stderr 回显遥测事件（调试）")
 
     c = sub.add_parser("chat", help="交互式会话")
@@ -383,13 +390,18 @@ def build_parser():
     mo = sub.add_parser("models", help="列出 Ollama 模型与加载状态")
     mo.set_defaults(func=cmd_models)
 
-    rf = sub.add_parser("reflect", help="会话反思：提炼结构化经验到 lessons/candidates")
+    rf = sub.add_parser("reflect", help="会话反思：提炼结构化经验到 SQLite lessons（candidate）")
     rf.add_argument("--session", default="last", help="会话 ID，默认最近一次")
     rf.add_argument("-m", "--model", help="反思所用模型")
+    rf.add_argument("--db", default=None, help="看板 SQLite 路径（默认 hermes_board 库）")
     rf.set_defaults(func=cmd_reflect)
 
-    ls = sub.add_parser("lessons", help="查看/固化经验")
-    ls.add_argument("--promote", type=int, metavar="N", help="把第 N 条候选固化进系统提示词")
+    ls = sub.add_parser("lessons", help="查看/审批经验（SQLite lessons + promoted.md）")
+    ls.add_argument("--db", default=None, help="看板 SQLite 路径（默认 hermes_board 库）")
+    ls.add_argument("--status", choices=["candidate", "approved", "rejected"],
+                    help="按状态过滤列表")
+    ls.add_argument("--approve", metavar="LESSON_ID", help="批准指定经验并重建 promoted.md")
+    ls.add_argument("--reject", metavar="LESSON_ID", help="否决指定经验（不进提示词）")
     ls.add_argument("-v", "--verbose", action="store_true")
     ls.set_defaults(func=cmd_lessons)
     return p

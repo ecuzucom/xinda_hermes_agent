@@ -7,6 +7,13 @@
 #   auto    = 纯文档与遥测。允许自动闭环直接迭代。
 # 关键纪律：**守卫自身的定义文件必须落在 human 档**（改 policy = 改门禁），
 #           否则 agent 可以通过放宽策略来给自己授权——这是本框架要防的第一类越权。
+# 缺段即失效（教训 HC-18，别只读上面那段就以为配好了）：
+#   守卫读这三段用的是 `policy.get("redlines") or []` 与
+#   `policy.get("trailers", {}).get("human", [])`——**整段缺失等于判据不存在，不报错**。
+#   实测同一份越权 diff（把 agentops/guard/fire.py 改成 disable_safety = True、
+#   提交信息不带 trailer）：本模板对应的段落齐 → deny；
+#   只留 tiers 的策略 → tier=human 但 verdict=ok。复算见 docs/07-adoption-guide.md 第 2 步的 ⚠。
+#   所以"抄了 tiers 就删掉 redlines/trailers"是本框架最坏的一种省事：分级还在算，拦截已经没了。
 version: "1.0"
 updated: "2026-01-01"
 

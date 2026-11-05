@@ -84,7 +84,7 @@ def test_report_surfaces_states_outputs(tmp_path):
     assert "states" in summary
     assert summary["states"]["rollup"]["by_status"]["queued"] == 1
     md = to_markdown(summary)
-    assert "八态汇总" in md
+    assert "九态汇总" in md
     assert "排队中" in md
     # events 是证据链表，导出口径要与其它表一致
     csv_text = to_csv(conn, "events")

@@ -42,10 +42,14 @@ v1 战役方言的 `owner` 受枚举硬约束（复算：
   把编排卡（如 `FC-02`）的 owner 写成 `engineer` 会让"执行者≠评审者"这条失去意义。
 - 工兵营/突击队/辎重队共用 `engineer` 值，**区分它们靠 `allowed_paths` 而不是靠 owner**。
   这是 v1 枚举粒度不足的既成事实；不要为了"看起来更细"去改枚举——改枚举 = 改契约，human 级。
-- hermes profile 侧只有 `engineer` / `reviewer` / `readonly` 三份定义
-  （`ls hermes_dispatch/profiles/`），**比 owner 枚举少两个**（`coordinator`/`architect`/
-  `documenter` 无同名 profile）。按调度协议"profile 缺位即失败"，这三类卡落地前要补
-  profile 或显式改派，不能靠默认 profile 蒙过去。
+- hermes profile 侧只有三份定义（复算 `ls hermes_dispatch/profiles/` = `engineer`/
+  `reviewer`/`readonly`），而 v1 的 `owner` 枚举有五个值（复算
+  `python3 -c "import json;print(json.load(open('agentops/schemas/backlog.json'))['properties']['tasks']['items']['properties']['owner']['enum'])"`）——
+  **对齐的只有 2 个，缺 3 个同名 profile**（`coordinator`/`architect`/`documenter`）；
+  反方向也不齐：`readonly` 没有任何 owner 值指向它，它只服务只读勘察类任务。
+  按调度协议"profile 缺位即失败"，这三类 owner 的卡落地前要补 profile 或显式改派，
+  不能靠默认 profile 蒙过去。v2 方言的 `owner` 是自由字符串（不受枚举约束），
+  所以这条缺口只作用于 v1 战役链路。
 
 ## 2. 执行者 ≠ 评审者（不可协商）
 

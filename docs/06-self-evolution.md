@@ -6,17 +6,39 @@
 
 ## 1. 每卡四件套（证据的最小单位）
 
-每张卡执行完，`state/runs/<项目id>/<卡ID>/` 下必须有四个文件：
+**先把落点说清楚：两套方言各记各的，都没有"每卡一个目录"这件事**
+（复算 `grep -n "agent_runs.jsonl" agentops_hub/runs.py agentops/runs.py`）：
 
-| 文件 | 内容 | 口径 |
+- v2 中枢：`state/<项目id>/agent_runs.jsonl`，一轮一条 JSONL（`runs.py::runs_path`）。
+- v1 项目内：`data/logs/team/agent_runs.jsonl`（`paths.LOG_DIR/team`）。
+- 本节原先写的 `state/runs/<项目id>/<卡ID>/` **两侧都不存在**，2026-11-04 复核更正；
+  别按它去建目录。
+
+四件套是**被迭代那个仓**里的证据约定，中枢不生成它，只按接线去采集：那条口是
+`projects.yaml` 里每个战线的 `telemetry:`（`extract.py` 逐个源取尾部 8000 字符），
+字段口径见 `schemas/projects.json`，可抄的形态见 `templates/projects.example.yaml`
+（复算 `grep -n "telemetry" -A2 templates/projects.example.yaml` 与
+`grep -n "for src in proj.telemetry" -A4 agentops_hub/extract.py`）。
+实测某战线一张 done 卡的目录是 `agentops/runs/<卡ID>/`，文件名是
+`task.md` / `commands.log` / `gate-results.md` / `git.diff`
+（另有 `review.md`、`rollback.md`、`artifacts/`）。本文旧版写的 `README.txt` 与 `diff.patch`
+是**理想命名，没有任何一边在产出它们**。复算（在被迭代仓的根）：`ls agentops/runs/<已完成卡ID>/`。
+
+| 证据 | 内容 | 口径 |
 |---|---|---|
-| `README.txt` | 本次范围与假设 | 写"我以为边界在哪"，评审才能判断越界 |
-| `prompt-*.md` | 原始派单文本 | 必须是**原文**，事后改写的 prompt 无法复盘 |
+| 范围说明（实测叫 `task.md`） | 本次范围与假设 | 写"我以为边界在哪"，评审才能判断越界 |
+| 派单原文（实测折在 `commands.log`/`task.md` 里） | 原始派单文本 | 必须是**原文**，事后改写的 prompt 无法复盘 |
 | `gate-results.md` | 门禁命令原样输出 | 三态 **PASS / FAIL / NOT_RUN**，禁止"自称通过" |
-| `diff.patch` | `git diff > diff.patch` | **不 commit**；合入由外层做（R6） |
+| diff（实测叫 `git.diff`） | `git diff` 的产物 | **不 commit**；合入由外层做（R6） |
 
-评审结论另写 `review.md`。四件套缺一即视为证据不可复算，卡不许进 `done`（R8）。
-原始失败输出必须保留——蒸馏教训的启发式兜底就是从门禁 stderr 尾部取根因。
+评审结论另写 `review.md`。原始失败输出必须保留——蒸馏教训的启发式兜底就是从门禁 stderr
+尾部取根因。
+
+> ⚠ **这条现在是交付纪律，不是门禁**。没有任何代码查四件套齐不齐
+> （复算 `grep -rn "gate-results" --include='*.py' --include='*.sh' . | grep -v pytest_cache`
+> 无输出）；`03-gate-rules.md` R8 判的是卡面 `evidence` 里的路径能否在主干树里找到，
+> 与"这四个文件是否都在"是两件事。要让"缺一不许进 done"真的成立，得先开一张用例卡
+> 把它写进 `evals/` 或 `tests/`（`HC-16` 的收编口径一样：散文说了不算，落成用例才算）。
 
 ## 2. lessons 双轨
 
@@ -48,7 +70,9 @@
 2. 涉及**不变量**（边界、阈值、权限语义、钱路、安全判定单点），或
 3. 该错误的复现成本高于写一条用例的成本（典型：环境类、配置层级类、跨语言复制类）。
 
-正式库条目的 `expires_at` 是复核期限（默认 180 天）。过期条目要么更新期限、
+正式库条目的 `expires_at` 是复核期限（默认 180 天，复算
+`grep -n "review_days" agentops_hub/lessons.py`；晋升条目时由 `lessons.promote()` 按它算出日期）。
+过期条目要么更新期限、
 要么置 `retired`，`lessons.check()` 会把"过期仍 active"报成 FAIL ——
 经验库也会腐坏，不复核就是假资产。
 
@@ -61,7 +85,7 @@
 | 正式·v2 | `projects/<pid>/lessons.yaml` | `lessons.promote()` | 带 `evidence_path`/`case`/`commit`/`expires_at` | `python3 -m agentops_hub.loop --check` 的 lessons 段 |
 | 正式·v1 | `agentops/memory/lessons.yaml`（**gitignore**，模板 `lessons.example.yaml` 在库） | `memory/check.py` 巡检 | 同 schema 的 v1 形态 | `python3 -m agentops.memory.check`；不铺现场时用 `--file agentops/memory/lessons.example.yaml` 也能复算 → `LESSONS_OK count=5` |
 
-两条口径：
+四条口径：
 
 - 人读轨不是第四份库，它是**晋升前的评审队列**：`HC-xx` 一旦钉住用例，就要在 v1/v2
   正式轨里落条目；只写日志不落库 = 该教训事实上没被收编（`docs/README.md` §4 第 1 条）。
@@ -70,6 +94,13 @@
   （`tests/test_doc_facts.py`，钉住教训 `HC-12`——它的原罪是把下游项目的实例当模板拷贝）。
   v1 正式轨文件不入库仍是刻意设计（运行现场），但复算入口已经从 `lessons.yaml` 挪到 `--file <模板>`，
   不再需要"按断口表人肉绕"。
+- **复算前提是 `git clone`，不是 tarball**：模板里 `commit: HEAD` 要靠 `git rev-parse HEAD` 解析，
+  而 `git archive`/发布快照摊开的目录没有提交历史，`memory.check` 于是整库报
+  `commit=HEAD 但仓库没有提交历史` → `LESSONS_FAILED count=5`（教训 `HC-15`，未修）。
+  快照分发只作阅读用；写"复算命令"时要连它的前提一起写。
+- **本仓的正式轨没有可入库落点**：v1 文件被 gitignore、v2 要先在 `projects.yaml` 里把中枢自己
+  登记成战线，而可入库的模板条数被用例钉死为 5（起步夹具不是账本）。因此本仓 `pinned` 只代表
+  "用例存在且绿"，正式轨条目待人类裁定落点（逐条现状见 [`03_自我学习日志.md`](03_自我学习日志.md) 末节）。
 
 ## 3. KPI 五项与"只降不升"口径
 

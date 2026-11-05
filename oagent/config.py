@@ -32,6 +32,8 @@ DEFAULT_TEMP = float(os.environ.get("OAGENT_TEMP", "0.3"))
 KEEP_ALIVE = os.environ.get("OAGENT_KEEP_ALIVE", "30m")
 REQUEST_TIMEOUT_S = float(os.environ.get("OAGENT_REQUEST_TIMEOUT", "300"))
 MAX_ATTEMPTS = int(os.environ.get("OAGENT_MAX_ATTEMPTS", "3"))
+# 每个 turn 的总 deadline（秒）：模型重试退避与工具超时都受它约束，不能超过此预算。
+DEFAULT_TASK_TIMEOUT_S = float(os.environ.get("OAGENT_TASK_TIMEOUT", "1800"))
 
 VERSION = "0.1.0"
 CLI_NAME = "oagent"
@@ -77,7 +79,25 @@ def load_user_config():
         "temperature": float(cfg.get("temperature") if cfg.get("temperature") is not None
                              else DEFAULT_TEMP),
         "host": cfg.get("host") or OLLAMA_HOST,
+        "task_timeout": float(cfg.get("task_timeout") or DEFAULT_TASK_TIMEOUT_S),
+        "prompt_profiles": dict(cfg.get("prompt_profiles") or {}),
     }
+
+
+def prompt_profile_text(name, profiles):
+    """按画像名取追加到系统提示词的策略文本。
+
+    `default`/`general`/空名返回空串（不加额外策略）；命名画像返回其文本；
+    未知名称硬失败——绝不静默回退到 default，避免任务以为用了 A 策略实际用了默认。
+    """
+    if name is None or name in ("", "default", "general"):
+        return ""
+    try:
+        return profiles[name]
+    except KeyError:
+        raise ValueError(
+            f"未知 prompt_profile: {name!r}（可用: default, general, "
+            f"{sorted(profiles) if profiles else '无命名画像'}）") from None
 
 
 def lessons_text(cap=4000):
@@ -92,6 +112,19 @@ def lessons_text(cap=4000):
     if len(text) > cap:
         text = text[:cap] + "\n…(截断)"
     return "\n\n# 既往经验教训（自动沉淀，务必遵守）\n" + text
+
+
+def write_promoted(text):
+    """原子重建 promoted.md（唯一写入点）：先写临时文件再 replace，避免半截文件被读到。
+
+    传入已批准经验拼好的正文（可为空串以清空）。审批闸门只允许从 SQLite 的 approved 行
+    重建，绝不用 `+=` 追加——追加会让重复批准产生重复文本。
+    """
+    os.makedirs(LESSONS_DIR, exist_ok=True)
+    tmp = PROMOTED_LESSONS + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(text or "")
+    os.replace(tmp, PROMOTED_LESSONS)
 
 
 # ── 脱敏（形态描述，不含任何真实样本）────────────────────────────────

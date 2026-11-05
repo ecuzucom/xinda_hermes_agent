@@ -72,6 +72,9 @@ class Event:
     seq: int | None = None
     level: str = ""           # info | warn | error
     type: str = ""            # 原始事件类型，如 tool.execution.finished
+    # 版本化信封（oagent.events.v1）：有 event_id 时以其派生稳定 event_key。
+    schema_version: str = ""
+    event_id: str = ""
     turn_id: str = ""
     loop_id: str = ""
     request_id: str = ""
@@ -112,6 +115,8 @@ class Event:
             "seq": self.seq,
             "level": self.level,
             "type": self.type,
+            "schema_version": self.schema_version,
+            "event_id": self.event_id,
             "turn_id": self.turn_id,
             "loop_id": self.loop_id,
             "request_id": self.request_id,
@@ -159,6 +164,8 @@ class SessionDoc:
     prompt_summary: str = ""
     output_summary: str = ""
     tool_trace: str = ""
+    # run 生命周期（仅事件流源）：run.started/heartbeat/finished 归一成一行。
+    run_data: dict = field(default_factory=dict)
 
     def to_row(self) -> dict:
         return {

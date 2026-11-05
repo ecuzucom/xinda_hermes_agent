@@ -111,11 +111,11 @@ hermes (orchestrator, cron 驱动)
 
 目标：把本机 hermes + agentops + 调度脚本沉淀为可复用的「Agent 军团管理框架」。
 包形态与 v1/v2 并存关系现在只在 [`01-architecture.md`](01-architecture.md) §2 维护，
-此处只留四条目标：
+此处只留三条目标：
 
-- `agentops/`（v1，从 inspect_robot_ws 泛化）：loop（backlog/plan）、evals、memory、
-  guard、checks、inventory、report、runs、upstream、skills。
-- `agentops_hub/`（v2 中枢）+ `hermes_board/`（只读观察）+ `oagent/`（本地小模型档）。
+- 顶层包清单**不在本文复述**（原第 1~2 条抄的是 `01` §2，2026-11-04 复核时发现抄漏了
+  `agentops/schemas/`——v1 卡库的字段真源，正是 `HC-02` 那个「抄一份就少改一处」的形状）。
+  要看形态与模块数，去 `01` §2，那里每条都带复算命令。
 - `hermes_dispatch/profiles/`：profile ACL 样例（`engineer`/`reviewer`/`readonly` 三份）。
 - 纪律：只提交 `*.example`；推送前 `bash scripts/all_gate.sh`（含 `secret_scan` +
   `pytest tests/` + v1 评测 + `legion_check` + `legion_preflight`），

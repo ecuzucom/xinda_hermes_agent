@@ -1,0 +1,52 @@
+# 本机 Agent 清单模板（agentops/inventory.py 的回退夹具）
+# ------------------------------------------------------------
+# 定位: 演示 registry.yaml 的字段口径——谁在跑、能碰什么、真源在哪、缺口是什么。
+# 边界: 与 registry.yaml 同一条判据「凭据不进登记表」；source_of_truth 必须是
+#       **同一份克隆里存在**的相对路径（tests/test_clone_bootstrap.py 机判这条，
+#       旧模板指到过下游仓的 tests/static/…，即教训 HC-12 的模板版）。
+# 用法: cp agentops/registry.example.yaml agentops/registry.yaml 后按本机实况改；
+#       现场文件缺失时 inventory.py 会打 REGISTRY_FALLBACK 并用本模板顶上（HC-09）。
+# ------------------------------------------------------------
+version: "1.0"
+scope: "template（回退夹具：本机实况请落 agentops/registry.yaml）"
+agents:
+  - id: hermes
+    kind: orchestrator
+    runtime: "hermes-agent CLI + agentops_hub 闭环"
+    source_of_truth: "registry.legion.yaml"
+    entry: "python3 -m agentops_hub.loop --check"
+    ros_access: readonly
+    mcp_servers: []
+    capability_surface: ["任务卡排期", "隔离执行", "门禁与发布"]
+    write_scope: ["agentops/", "agentops_hub/", "docs/"]
+    risk: high
+    owner: coordinator
+    known_gaps:
+      - "全自动发布依赖 golden 评测集自证，缺人工抽查节"
+
+  - id: openclaw
+    kind: gateway
+    runtime: "OpenClaw sandbox（ROS 2 Humble 容器）"
+    source_of_truth: "policies/inspect-robot-ws.yaml"
+    ros_access: full
+    mcp_servers:
+      - rosclaw
+    capability_surface: ["rosclaw 只读话题", "fire_exec 需确认"]
+    write_scope: ["src/"]
+    risk: high
+    owner: engineer
+    known_gaps:
+      - "安全面(fire_exec/rosclaw)一律 confirm，无法由清单机判"
+
+  - id: qoder-cn
+    kind: node
+    runtime: "qoder-cn CLI（无头 -p / 交互 -i）"
+    source_of_truth: "docs/07-adoption-guide.md"
+    ros_access: none
+    mcp_servers: []
+    capability_surface: ["复杂任务通道"]
+    write_scope: ["docs/"]
+    risk: medium
+    owner: engineer
+    known_gaps:
+      - "本机项目层 AGENTS.md 与本清单的口径靠人工同步"

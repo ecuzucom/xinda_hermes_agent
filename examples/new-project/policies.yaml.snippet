@@ -4,6 +4,9 @@
 # 填空顺序：先 human（改错兜不住的）→ 再 redlines（写法级）→ 最后 auto（只给文档与台账）。
 # 校验：python3 -m agentops_hub.guard --repo <repo> --policy policies/acme-belt.yaml --staged --json
 # 纪律：守卫自身的定义文件必须在 human 档——改 policy 就是改门禁。
+# 别删 redlines / safety_paths / trailers：守卫按 `.get(..., 空)` 读它们，
+#   **整段缺失等于这两类判据不存在且不出声**，human 级 diff 也会判 ok（教训 HC-18）。
+#   路径分级照样算得出来，所以"tiers 留着、红线删掉"是最难发现的一种省事。
 # ------------------------------------------------------------
 version: "1.0"
 updated: "2026-01-01"

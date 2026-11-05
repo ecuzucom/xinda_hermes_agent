@@ -12,6 +12,7 @@
 """
 import json
 import os
+import sys
 import tempfile
 
 
@@ -58,8 +59,41 @@ def load_yaml(path, required=True):
             raise FileNotFoundError(path)
         return {}
     with open(path, encoding="utf-8") as fh:
-        data = yaml.safe_load(fh)
+        try:
+            data = yaml.safe_load(fh)
+        except yaml.YAMLError as exc:
+            # 裸 ScannerError 调用方接不住（它们只 catch ValueError/OSError），
+            # 现场 YAML 一旦写坏就会变成崩栈而不是「哪一个文件坏了我该改哪」。
+            raise ValueError(f"{rel(path)} 不是合法 YAML: {exc}") from exc
     return {} if data is None else data
+
+
+def example_path(path):
+    """`foo.yaml` 的同目录模板 `foo.example.yaml`（回退用）。"""
+    dirname, name = os.path.split(path)
+    stem = name[:-len(".yaml")] if name.endswith(".yaml") else name
+    return os.path.join(dirname, f"{stem}.example.yaml")
+
+
+def load_yaml_with_example(path, label):
+    """读现场 YAML；不在就回退同目录模板，并打一行 stderr 告警。
+
+    为什么要显式回退
+        `backlog.yaml` / `lessons.yaml` / `registry.yaml` 都被本仓 `.gitignore` 判为
+        运行现场，但它们与版本控制里的 `*.example.yaml` 混在同一个加载路径上，
+        于是全新克隆首跑必缺（`HC-07` 已在 guard 修好，`HC-09` 记录其余三处复发）。
+        回退**只补空位**：现场文件存在时绝不改优先级。
+        两份都缺时硬失败，且报错指名"复制哪个模板起步"。
+    """
+    if os.path.exists(path):
+        return load_yaml(path)
+    example = example_path(path)
+    if os.path.exists(example):
+        print(f"{label}_FALLBACK: 使用模板 {rel(example)}"
+              "（评审/演练夹具，投产前请落现场文件）", file=sys.stderr)
+        return load_yaml(example)
+    raise FileNotFoundError(
+        f"{path} 缺失，且没有可回退的模板；起步: cp {rel(example)} {path}")
 
 
 def require_jsonschema():

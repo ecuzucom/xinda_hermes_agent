@@ -24,16 +24,23 @@ from . import config
 
 SHELL_TIMEOUT_S = int(os.environ.get("OAGENT_SHELL_TIMEOUT", "120"))
 
+# 只读白名单：仅放行「不会修改系统状态」的前缀命令。可写解释器（sed -i/awk/xargs/tee/
+# python3 -c/node -e 等）已移出——它们能落盘或执行任意代码，命中等同 mutating。
 READONLY_CMD = re.compile(
     r"^\s*(ls|ll|cat|head|tail|less|more|wc|stat|file|find|locate|tree|pwd|"
     r"echo|printf|date|uname|hostname|whoami|id|env|printenv|which|whereis|type|"
     r"df|du|free|uptime|ps|top|htop|lsof|netstat|ss|ip|ping|dig|nslookup|"
-    r"grep|egrep|fgrep|rg|ag|awk|sed|cut|sort|uniq|tr|diff|cmp|md5sum|sha256sum|"
-    r"jq|yq|xargs|tee|true|false|test|\[|history|alias|read|sleep|"
+    r"grep|egrep|fgrep|rg|ag|cut|sort|uniq|tr|diff|cmp|md5sum|sha256sum|"
+    r"jq|yq|true|false|test|\[|history|alias|read|sleep|"
     r"git\s+(status|log|diff|show|branch|tag|remote|rev-parse|describe|blame|ls-files)|"
-    r"python3?\s+(-c|--version)|pip\s+(list|show)|node\s+(-e|--version)|"
+    r"pip\s+(list|show)|"
+    r"python3?\s+--version|node\s+--version|"
     r"npm\s+(ls|list|outdated)|ollama\s+(list|ps|show)|"
     r"curl\s+(-s|--silent)?\s*http://(127\.0\.0\.1|localhost))\b")
+
+# shell 组合/替换元字符：命中任意一条即视为「非简单只读命令」——重定向、管道、
+# 命令串联、命令替换、反引号、变量展开、子 shell、换行都能绕过只读判定。
+_SHELL_META = re.compile(r"[|;&<>`$()\n]")
 
 ALWAYS_CONFIRM = [
     (re.compile(r"\brm\s+(-[a-zA-Z]*[rf][a-zA-Z]*\s+)+(/|~|\$HOME)(\s|$|;)"), "递归删除根/家目录"),
@@ -105,11 +112,58 @@ TOOL_NAMES = [t["function"]["name"] for t in TOOL_SCHEMAS]
 READONLY_TOOLS = {"read_file", "list_dir", "search"}
 
 
-def _resolve(cwd, path):
+def resolve_path(cwd, path):
+    """把工作区相对/绝对路径解析为 realpath，并拒绝越出工作区。
+
+    expanduser → 拼接 cwd → os.path.realpath（解符号链接、消解 ../）→ 与 realpath(cwd)
+    做 commonpath 比较；任何解析到工作区之外的路径（含 ../ 与符号链接逃逸）抛
+    PermissionError("path_outside_workspace")，由调用方收敛为拒绝事件。
+    """
     p = os.path.expanduser(str(path or ""))
-    if not p:
-        return cwd
-    return p if os.path.isabs(p) else os.path.normpath(os.path.join(cwd, p))
+    if not os.path.isabs(p):
+        p = os.path.join(str(cwd or "."), p)
+    real = os.path.realpath(p)
+    root = os.path.realpath(str(cwd or "."))
+    try:
+        common = os.path.commonpath([root, real])
+    except ValueError:  # 跨盘符/无公共前缀 → 一定越界
+        raise PermissionError(f"path_outside_workspace: {path}")
+    if common != root:
+        raise PermissionError(f"path_outside_workspace: {path}")
+    return real
+
+
+def is_simple_readonly_shell(command):
+    """判断是否「单条、只读、无组合」的 shell 命令。
+
+    命中任何 shell 组合/替换元字符（| ; & > < 反引号 $ ( ) 换行）直接判 False；否则取
+    整条命令匹配收紧后的只读白名单。重定向、管道、命令替换等一律拒绝免确认。
+    """
+    cmd = str(command or "")
+    if _SHELL_META.search(cmd):
+        return False
+    stripped = cmd.strip()
+    if not stripped:
+        return False
+    return bool(READONLY_CMD.match(stripped))
+
+
+def _outside_workspace(cwd, path):
+    """路径是否解析到工作区之外（供 classify 只读判定）。"""
+    try:
+        resolve_path(cwd, path)
+        return False
+    except PermissionError:
+        return True
+
+
+def _guard_path(cwd, path):
+    """handler 层路径守卫：返回 (True, realpath) 或 (False, 拒绝文案)。"""
+    try:
+        return True, resolve_path(cwd, path)
+    except PermissionError:
+        return False, (f"路径越界：{path!r} 解析到工作区之外，已拒绝"
+                       f"（仅允许在当前工作区内读写）。")
 
 
 def _cap(text):
@@ -145,7 +199,9 @@ def tool_shell(args, cwd):
 
 
 def tool_read_file(args, cwd):
-    path = _resolve(cwd, args.get("path"))
+    okk, path = _guard_path(cwd, args.get("path"))
+    if not okk:
+        return False, path, {}
     if not os.path.isfile(path):
         return False, f"文件不存在: {path}", {}
     offset = max(int(args.get("offset") or 1), 1)
@@ -166,7 +222,9 @@ def tool_read_file(args, cwd):
 
 
 def tool_write_file(args, cwd):
-    path = _resolve(cwd, args.get("path"))
+    okk, path = _guard_path(cwd, args.get("path"))
+    if not okk:
+        return False, path, {}
     content = str(args.get("content") or "")
     try:
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
@@ -180,7 +238,9 @@ def tool_write_file(args, cwd):
 
 
 def tool_edit_file(args, cwd):
-    path = _resolve(cwd, args.get("path"))
+    okk, path = _guard_path(cwd, args.get("path"))
+    if not okk:
+        return False, path, {}
     old = str(args.get("old_string") or "")
     new = str(args.get("new_string") or "")
     replace_all = bool(args.get("replace_all"))
@@ -207,7 +267,9 @@ def tool_edit_file(args, cwd):
 
 
 def tool_list_dir(args, cwd):
-    path = _resolve(cwd, args.get("path") or ".")
+    okk, path = _guard_path(cwd, args.get("path") or ".")
+    if not okk:
+        return False, path, {}
     recursive = bool(args.get("recursive"))
     if not os.path.isdir(path):
         return False, f"目录不存在: {path}", {}
@@ -252,7 +314,9 @@ def tool_search(args, cwd):
     pattern = str(args.get("pattern") or "")
     if not pattern:
         return False, "pattern 为空", {}
-    path = _resolve(cwd, args.get("path") or ".")
+    okk, path = _guard_path(cwd, args.get("path") or ".")
+    if not okk:
+        return False, path, {}
     glob_ = args.get("glob")
     t0 = time.time()
     try:
@@ -297,26 +361,29 @@ def classify(tool, args, cwd):
         target = str(args.get("path") or "")
         if SENSITIVE_PATH.search(target):
             return "dangerous", f"目标涉及敏感路径: {target}"
+        # 只读工具也不能越出工作区：符号链接/../ 逃逸到区外一律判 dangerous。
+        if target and _outside_workspace(cwd, target):
+            return "dangerous", f"路径越界（读在工作区之外）: {target}"
         return "safe", ""
     if tool == "shell":
         cmd = str(args.get("command") or "")
         for pat, label in ALWAYS_CONFIRM:
             if pat.search(cmd):
                 return "dangerous", label
-        first = cmd.strip().split("&&")[0].split(";")[0]
         # 敏感路径必须先于只读白名单：`cat ~/.ssh/id_rsa` 的 `cat` 命中白名单，
         # 若先判只读就会在 ask/auto 模式下静默放行，把私钥读进会话上下文。
         if SENSITIVE_PATH.search(cmd):
             return "dangerous", "命令涉及敏感凭据路径"
-        if READONLY_CMD.match(first) and not re.search(r"[|;]\s*(rm|mv|dd|chmod|chown|kill|shutdown|reboot)\b", cmd):
+        # 只读免确认仅限「单条、无组合」命令：重定向/管道/命令替换一律降级。
+        if is_simple_readonly_shell(cmd):
             return "safe", "只读命令"
         return "mutating", "shell 命令可能修改系统状态"
     if tool in ("write_file", "edit_file"):
-        target = _resolve(cwd, args.get("path"))
+        target = str(args.get("path") or "")
         if SENSITIVE_PATH.search(target):
             return "dangerous", f"写入敏感路径: {target}"
-        if not target.startswith(os.path.realpath(cwd)) and not target.startswith("/tmp"):
-            return "mutating", f"写入工作目录之外: {target}"
+        if _outside_workspace(cwd, target):
+            return "dangerous", f"路径越界（写在工作区之外）: {target}"
         return "mutating", "文件写操作"
     return "mutating", "未知工具"
 

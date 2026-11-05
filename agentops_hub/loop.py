@@ -20,14 +20,27 @@ import json
 import os
 import sys
 
+import yaml
+
 from agentops_hub import (config, evals, executor, extract, lessons, plan,
                           release, runs, util)
 
 
 def check_all() -> int:
-    """体检：项目登记 / 仓库 / 任务卡 / 教训库 / 评测集，全部只读。"""
+    """体检：项目登记 / 仓库 / 任务卡 / 教训库 / 评测集，全部只读。
+
+    单项目读数失败一律折成一行 FAIL 继续跑：`projects.yaml` 里 backlog 指错时
+    曾经直接抛 ScannerError 把整轮体检变成崩栈，调用方就再也拿不到其余项目的结论
+    （教训 HC-10）。
+    """
     problems = []
-    projects = config.load_projects()
+    caught = (ValueError, OSError, KeyError, yaml.YAMLError)
+    try:
+        projects = config.load_projects()
+    except caught as exc:
+        # 登记表本身写坏时更要出声：它是唯一一个"坏一次、所有项目都读不到"的入口。
+        projects = {}
+        problems.append(f"projects.yaml: {exc}")
     for pid, proj in projects.items():
         try:
             config.assert_repo(proj)
@@ -35,13 +48,13 @@ def check_all() -> int:
             problems.append(str(exc))
         try:
             plan.load(util.p(proj.backlog))
-        except (ValueError, OSError) as exc:
+        except caught as exc:
             problems.append(f"{pid} backlog: {exc}")
         try:
             data = lessons.load(util.p(proj.lessons))
             for p in lessons.check(data, proj.repo):
                 problems.append(f"{pid} lessons: {p}")
-        except (ValueError, OSError) as exc:
+        except caught as exc:
             problems.append(f"{pid} lessons: {exc}")
     report = evals.run_suite()
     if not report["ok"]:

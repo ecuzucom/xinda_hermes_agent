@@ -3,6 +3,8 @@
 # ------------------------------------------------------------
 # 原则：*运行现场* 与 *含本机路径的接线* 一律不入库。
 #   - state/ 与 .demo/ 是闭环跑出来的产物与演练现场，换台机器就该重新生成；
+#   - data/logs/ 同属运行现场（inventory 的 agent_inventory.json、工单、*.jsonl 都落这里），
+#     任何一次 `--check`/`--out` 都会重写它，入库等于把本机路径与漂移快照固化进历史；
 #   - projects.yaml 里必然写着本机绝对路径（repo/telemetry），它是本地配置，
 #     真源模板是 templates/projects.example.yaml（docs/07 第 1 步就是这么教的）；
 #   - scripts/check_privacy.py 把 /home/... 与账号名判为私有信息，因此任何
@@ -14,6 +16,7 @@
 
 # —— 中枢运行现场（闭环产物，绝不入库）——
 /state/
+/data/
 /.demo/
 /.snapshot/
 *.sqlite
@@ -27,8 +30,9 @@
 agentops/guard/paths.yaml
 agentops/loop/backlog.yaml
 agentops/memory/lessons.yaml
+agentops/registry.yaml
 # 注意：`projects/<id>/backlog.yaml`（卡库）与 `policies/<id>.yaml` 是**该入库的真源**
-# （docs/01 L3/L4）——上面三行只排除演练现场生成的那一份。若你的卡库里必然写着
+# （docs/01 L3/L4）——上面四行只排除演练现场生成的那一份。若你的卡库里必然写着
 # 内部模块名，请按自己的目录名追加忽略项，别把这条规则当成"卡不版本化"。
 
 # —— Python ——

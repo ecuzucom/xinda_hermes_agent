@@ -1,0 +1,197 @@
+# 军团框架卡库（L2：跨项目 / 框架自身演进卡，版本控制内 = 机器真源）
+# ------------------------------------------------------------
+# 定位: 框架自己的卡住在这里，`plan --check` 能逐张校验；
+#       docs/04_军团台账.md 是它的人读视图，两边同名同卡（用例钉住）。
+#
+# 为什么单独一份（不要并进 agentops/loop/backlog.yaml）:
+#   * agentops/loop/backlog.yaml 被本仓 .gitignore 判为**运行现场**（含本机路径、
+#     闭环产物），换台机器就该重建；框架卡是长期口径，必须入库——这正是 FC-06
+#     要消除的缺口（此前框架卡只住在 docs 的围栏块里，机器校验不到，即 HC-09 的
+#     同族问题：入库的东西长在被忽略的路径上）。
+#   * 项目内部执行卡在各项目 agentops/loop/backlog.yaml，本文件只放跨项目卡。
+#
+# 边界（沿用规范层 docs/02-card-schema.md §0 的 v1 方言）:
+#   * 十二字段齐全，inputs/constraints/acceptance/evidence/allowed_paths 均为数组；
+#   * 卡里的 evidence 只能是命令与产物路径，不登记新的 MCP 工具；
+#   * 动安全阈值/联锁判据的卡必须 risk_level=human 且 approval 非空。
+#
+# 机器校验: python3 -m agentops.loop.plan --file agentops/loop/legion-backlog.yaml --check
+# 人读视图: docs/04_军团台账.md（改卡先改本文件，再同步视图）
+# ------------------------------------------------------------
+version: "1.0"
+updated: "2026-11-04"
+scope: legion-framework-cards
+
+tasks:
+  - id: FC-01
+    objective: 泛化任务卡 schema 到三项目变体（ROS backlog / xinda 报告卡草案 / yiye 四卡均已实测登记）
+    inputs:
+      - "<ws>/inspect_robot_ws/agentops/loop/backlog.yaml"
+      - "<ws>/yiye-main/agentops/loop/backlog.yaml"
+    constraints:
+      - 只放宽字段方言，不改变状态机与风险分级口径
+      - 三项目卡面八字段必须同名（否则跨战线复盘对不齐）
+    acceptance:
+      - "python3 -c \"import yaml;[yaml.safe_load(open(p)) for p in ['agentops/loop/backlog.example.yaml']]\""
+      - 三项目卡面八字段同名率 100%
+    evidence:
+      - docs/02_作战状态快照_Phase1.md
+    risk_level: auto
+    owner: architect
+    status: done
+    approval: none
+    allowed_paths:
+      - agentops/schemas/
+      - agentops/loop/
+      - docs/
+    depends_on: []
+    priority: 90
+
+  - id: FC-02
+    objective: 军团 division registry——三战线 owner/profile/门禁命令真值表机器可读版
+    inputs:
+      - registry.legion.yaml
+      - scripts/legion_check.py
+    constraints:
+      - 不写任何密钥
+      - source_of_truth 指向项目内文件
+    acceptance:
+      - "python3 scripts/legion_check.py → LEGION_OK divisions=3 drift=0（registry↔projects.yaml 对账见 HC-10）"
+    evidence:
+      - "python3 scripts/legion_check.py → LEGION_OK divisions=3 drift=0（registry.legion.yaml 实弹对账 2026-11-04）"
+    risk_level: auto
+    owner: coordinator
+    status: done
+    approval: none
+    allowed_paths:
+      - registry.legion.yaml
+      - scripts/
+      - docs/
+    depends_on: []
+    priority: 90
+    note: "⚠ 2026-11-04 复核：原 acceptance 点名 `python3 -m agentops.inventory` 在当时检出不可执行（缺 registry.yaml 且无 example 回退，见 HC-09）；等价口径改用 scripts/legion_check.py，done 状态保留。"
+
+  - id: FC-03
+    objective: confirm 级审批流用例化——Approval-Ref trailer 进入 evals 正反例（今日 AG-17 批准为真实素材）
+    inputs:
+      - "AG-17 批准记录 legion-coordinator-20261103-AG17"
+      - agentops/evals/cases/
+    constraints:
+      - must-deny 用例不得为了变绿而减少
+      - 评测只跑临时 git 仓库，不碰真实历史
+    acceptance:
+      - "python3 -m agentops.evals.run 输出 AGENT_EVAL_OK 且含新增 approval 正反两案"
+    evidence:
+      - "AGENT_EVAL_OK cases=14 deny=10（deny-evidence-fake / deny-safety-ref-noise 两案 2026-11-03 实测 PASS）"
+    risk_level: auto
+    owner: engineer
+    status: done
+    approval: none
+    allowed_paths:
+      - agentops/evals/
+      - tests/
+      - docs/
+    depends_on: []
+    priority: 95
+
+  - id: FC-04
+    objective: 周日 sleep-time 复盘脚本化（汇总三项目 done/blocked、lesson 存活率、绿灯率并自动产周报草稿）
+    inputs:
+      - agentops_hub/report.py
+      - "projects.yaml + policies/<id>.yaml 本地接线"
+    constraints:
+      - 周报只转述既有判定，不在草稿里新设安全结论
+      - 指标口径变更必须同步规范层文档
+    acceptance:
+      - hermes cron job legion-weekly-review 连续 2 周产出周报文件
+    evidence:
+      - "agentops_hub/report.py 管道端到端跑通（2026-11-04 首份草稿，inspect 5 条教训正确读取）；projects.yaml+3 份分域 policies 已本地接线；待 11-08/11-15 两周 cron 产出"
+    risk_level: auto
+    owner: documenter
+    status: in_progress
+    approval: none
+    allowed_paths:
+      - agentops_hub/
+      - scripts/
+      - docs/
+    depends_on: []
+    priority: 80
+
+  - id: FC-05
+    objective: HC-03 用例化——「暂存条目数>阈值→blocked 并要求人工复核」守卫进 checks
+    inputs:
+      - docs/03_自我学习日志.md HC-03
+      - "yiye phpcode 2.4万条脏索引事件"
+    constraints:
+      - 守卫只判规模，不代做人工复核结论
+      - 阈值为机器可判定项，改动需走 confirm
+    acceptance:
+      - "tests: staged-entry 阈值守卫单测红→绿"
+    evidence:
+      - tests/test_staged_load.py 3 passed
+      - "实弹: agentops.checks.staged_load yiye-main → STAGED_LOAD_BLOCKED staged=23931（HC-03 事件被当场复现拦截）"
+    risk_level: auto
+    owner: engineer
+    status: done
+    approval: none
+    allowed_paths:
+      - agentops/checks/
+      - tests/
+      - docs/
+    depends_on: []
+    priority: 85
+
+  - id: FC-06
+    objective: 框架自身卡库迁进入库 YAML——docs/04_军团台账.md 由「卡的唯一住处」降级为生成视图，消除 plan --check 校验不到 FC 卡的缺口（即该文件 2026-11-04 记的那条已知缺口）
+    inputs:
+      - docs/04_军团台账.md 头部缺口说明
+      - agentops/loop/backlog.example.yaml
+      - .gitignore 的运行现场规则
+    constraints:
+      - 只新增不被 .gitignore 命中的 YAML 卡库并把台账视图化
+      - 不动 agentops/loop/backlog.yaml 运行现场
+      - 不动三条战线的项目内卡库
+      - 不顺手改 FC-01..05 的历史证据文案
+    acceptance:
+      - "python3 -m agentops.loop.plan --file agentops/loop/legion-backlog.yaml --check → BACKLOG_OK，且 FC-01..06 在新卡库逐张可查"
+      - 台账文件头部「不是机器真源」的缺口说明同步撤下
+    evidence:
+      - "python3 -m agentops.loop.plan --file agentops/loop/legion-backlog.yaml --check → BACKLOG_OK tasks=6 status={'done': 5, 'in_progress': 1}（2026-11-04 迁移当日实测）"
+      - tests/test_clone_bootstrap.py::test_legion_backlog_is_machine_truth 等 3 例
+    risk_level: confirm
+    owner: coordinator
+    status: done
+    approval: none
+    allowed_paths:
+      - agentops/loop/
+      - docs/
+      - tests/
+    depends_on: []
+    priority: 70
+
+  - id: FC-07
+    objective: "裁定 v1/v2 文件级方言冲突——三条战线台账（必填 scope）喂 v2 中枢校验一律被顶层拒收，中枢体检对项目台账覆盖率 0/3；需定「放宽 v2 顶层 vs 三份台账换成 project: <id>」"
+    inputs:
+      - docs/03_自我学习日志.md HC-14
+      - schemas/backlog.json
+      - agentops/schemas/backlog.json
+      - "python3 -m agentops_hub.loop --check 的三行 FAIL（2026-11-04 本机实跑）"
+    constraints:
+      - 不得为了变绿删字段——v1 侧 scope 仍是必填
+      - 中枢契约（schemas/）改动必须落 ADR，与 ADR-0001 双许可方言口径一并考虑
+      - 三条战线的项目内卡面不在本卡范围内（只裁文件头）
+    acceptance:
+      - "adr/ 新增一条方言裁定，写明取舍与迁移步骤；裁定后 python3 -m agentops_hub.loop --check 对三条战线 backlog 不再出现 ('scope' was unexpected)"
+      - "报错归因已先行落地（agentops_hub/plan.py::_dialect_hint），本卡只裁契约，不再动提示口径"
+    evidence:
+      - "NOT_RUN（等人类裁定；开工后填 ADR 文件路径与上述命令的原样输出）"
+    risk_level: human
+    owner: architect
+    status: backlog
+    approval: "待人类裁定（2026-11-04 登记，无 signoff 不得开工）"
+    allowed_paths:
+      - schemas/
+      - agentops/schemas/
+      - docs/adr/
+    depends_on: []
+    priority: 75

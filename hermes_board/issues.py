@@ -61,6 +61,19 @@ _ATTRIBUTION: tuple[tuple[str, re.Pattern, str, str, str], ...] = (
      "沙箱/安全策略拦截", "属环境策略拒绝：核对 sandbox 边界与只读挂载，不靠放宽门禁绕过", "medium"),
     ("security", re.compile(r"tool_denied|approval|awaiting|gate|blocked|denied by", re.I),
      "安全门禁拦截/待人工审批", "属预期行为：任务保持可见，人工裁决后放行；不得放宽阈值", "low"),
+    # —— Task 8 补齐的失败分类（对应需求「为什么会没执行成功」的其余半域）——
+    ("orchestration", re.compile(r"planning_nonconvergence|nonconverge|不收敛", re.I),
+     "任务规划不收敛", "缩小单步粒度、重述验收条件，或换更强模型档；空转到 loop 上限应主动中断升级人工", "medium"),
+    ("tool", re.compile(r"repeated_tool_waste|重复调用|repeat", re.I),
+     "重复调用浪费", "同入参连续失败应立即停手：改输入、换工具，或直接升级人工，别把预算敲在同一动作上", "medium"),
+    ("tool", re.compile(r"tool_execution_error|tool_error", re.I),
+     "工具执行错误", "核对工具入参模板与前置条件；区分工具本身缺陷与调用方式不当，前者换工具后者修 prompt", "medium"),
+    ("model", re.compile(r"output_format_error|format|parse|invalid json|schema", re.I),
+     "输出格式错误", "收紧输出约束（JSON schema/结构化提示）并在消费侧做兜底解析；连续格式错应换更稳的模型档", "medium"),
+    ("session", re.compile(r"compression_failed|compress|compact", re.I),
+     "上下文压缩失败", "压缩摘要丢失关键事实会导致后续轮跑偏：核对压缩触发阈值与摘要保留策略，必要时拆小任务", "medium"),
+    ("environment", re.compile(r"telemetry_write_failed|telemetry|write failed", re.I),
+     "遥测写入失败", "事件落盘失败会让看板失真：检查遥测目录权限与磁盘余量，写失败须可见而非静默丢弃", "high"),
 )
 
 CATALOG_KEYS = ("model", "tool", "session", "orchestration", "environment",
@@ -97,7 +110,7 @@ def analyze(conn) -> int:
     task_errs = fetch_all(
         conn, "SELECT task_id, cli, started_at, ended_at, status, error_type "
               "FROM tasks WHERE status IN "
-              "('failed','timeout','interrupted','quota_limited')")
+              "('failed','timeout','interrupted','quota_limited','denied')")
 
     by_cli: dict[str, list[dict]] = {}
     for r in model_errs + tool_errs:

@@ -1,7 +1,8 @@
 # 决策记录（ADR）
 
 > 格式：`NNNN-短标题.md`，状态为 `Proposed / Accepted / Superseded by NNNN`。
-> 只记**为什么这样定 + 代价**，不记实现步骤（实现步骤在规范层 `01`~`07` 与卡库里）。
+> 只记**为什么这样定 + 代价**，不记实现步骤（实现步骤在规范层 `NN-kebab.md` 与卡库里，
+> 层级判据见 [`../README.md`](../README.md) §1）。
 > 翻案必须新开一条 ADR 并写 `Supersedes`，不许就地改老 ADR 的结论。
 
 编号从 `0001` 起，与三个目标项目自己的 ADR 序列**互不占用**
@@ -16,6 +17,7 @@
 | [0004](0004-done-reconciliation-over-all-mainlines.md) | done 对账覆盖全部在册主干 + `DONE_NO_EVIDENCE` 阻断 | Accepted | 2026-11-02 |
 | [0005](0005-doc-layering-single-source-for-rules.md) | 文档分规范层/记录层，R1~R11 收口为单一真源 | Accepted | 2026-11-04 |
 | [0006](0006-doc-facts-in-gate.md) | 文档事实对账做成 pytest 用例进 all_gate，不写"请手动跑" | Accepted | 2026-11-04 |
+| [0007](0007-runtime-state-example-fallback.md) | 运行现场不入库，加载器统一回退同目录模板 | Accepted | 2026-11-04 |
 
 ## 什么该写成 ADR
 

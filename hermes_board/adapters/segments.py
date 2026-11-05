@@ -58,11 +58,14 @@ class _Ctx:
                        "permissions": 0, "human_permissions": 0, "errors": 0}
         self.tokens = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
         self.turn_reasons: list[str] = []
+        self.turn_statuses: list[str] = []
         self.human_wait_ms = 0.0
         self.tokens_before_compact = 0
         self.first_prompt = ""
         self.last_answer = ""
         self.tool_names: list[str] = []
+        # run 生命周期：run.started/heartbeat/finished 归一成 run_data 一行。
+        self.run_data: dict = {}
 
 
 def _clean(data: Any) -> dict:
@@ -93,12 +96,14 @@ def _ms(val: Any) -> int | None:
 
 
 def _base(rec: dict, kind: str, role: str = "meta", **kw: Any) -> Event:
-    """所有事件共有的关联维度（ts/seq/level/type/四个 id）。"""
+    """所有事件共有的关联维度（ts/seq/level/type/四个 id + v1 信封）。"""
     return Event(
         ts=norm_ts(rec.get("ts")),
         seq=_int(rec.get("seq")),
         level=str(rec.get("level") or ""),
         type=str(rec.get("type") or ""),
+        schema_version=str(rec.get("schema_version") or ""),
+        event_id=str(rec.get("event_id") or ""),
         turn_id=str(rec.get("turn_id") or ""),
         loop_id=str(rec.get("loop_id") or ""),
         request_id=str(rec.get("request_id") or ""),
@@ -136,6 +141,8 @@ def _on_turn_started(rec: dict, d: dict, c: _Ctx) -> None:
     c.model = str(d.get("model") or c.model)
     c.is_subagent = c.is_subagent or bool(d.get("is_subagent"))
     c.events.append(_base(rec, "lifecycle", model=str(d.get("model") or ""),
+                req={"task_type": str(d.get("task_type") or ""),
+                     "prompt_profile": str(d.get("prompt_profile") or "")},
                 text=f"prompt_length={d.get('prompt_length')} "
                      f"history_length={d.get('history_length')}"))
 
@@ -393,16 +400,68 @@ def _on_turn_finished(rec: dict, d: dict, c: _Ctx) -> None:
     ans = safe_text(d.get("answer"), 400)
     if ans:
         c.last_answer = ans
-    is_err = reason != "end_turn" or bool(err)
+    # oagent.events.v1 在 turn.finished 里显式写九态终态与归因（status/error_type），
+    # 还带本回合独立计数。显式值优先于任何文本推断，派生层直接取用。
+    explicit_status = str(d.get("status") or "")
+    explicit_err = d.get("error_type")
+    if explicit_status:
+        c.turn_statuses.append(explicit_status)
+    is_err = (explicit_status in ("failed", "timeout", "quota_limited", "denied",
+                                 "interrupted")
+              or reason != "end_turn" or bool(err))
     if is_err:
         c.counts["errors"] += 1
     c.events.append(_base(rec, "lifecycle", is_error=is_err, error_text=err,
                 duration_ms=_ms(d.get("duration_ms")),
                 model=str(d.get("model") or ""),
-                finish_reason=reason,
+                finish_reason=reason or explicit_status,
                 req={"reason": reason, "num_turns": _int(d.get("num_turns")),
-                     "answer": head(ans, 200)},
-                text=f"reason={reason} steps={d.get('num_turns')}"))
+                     "answer": head(ans, 200),
+                     "status": explicit_status,
+                     "error_type": (str(explicit_err) if explicit_err else ""),
+                     "task_type": str(d.get("task_type") or ""),
+                     "prompt_profile": str(d.get("prompt_profile") or ""),
+                     "steps": _int(d.get("steps")),
+                     "in_tok": _int(d.get("in_tok")), "out_tok": _int(d.get("out_tok")),
+                     "model_req": _int(d.get("model_req")),
+                     "model_fail": _int(d.get("model_fail")),
+                     "tool_calls": _int(d.get("tool_calls")),
+                     "tool_err": _int(d.get("tool_err")),
+                     "human_wait_ms": _int(d.get("human_wait_ms"))},
+                text=f"reason={reason or explicit_status} steps={d.get('num_turns')}"))
+
+
+def _on_run_started(rec: dict, d: dict, c: _Ctx) -> None:
+    c.run_data.update({
+        "run_id": str(d.get("run_id") or c.run_id),
+        "status": str(d.get("status") or "running"),
+        "pid": _int(d.get("pid")),
+        "alive": 1,
+        "started_at": norm_ts(rec.get("ts")),
+        "last_heartbeat_at": norm_ts(rec.get("ts")),
+    })
+    c.events.append(_base(rec, "lifecycle", text="run.started"))
+
+
+def _on_run_heartbeat(rec: dict, d: dict, c: _Ctx) -> None:
+    ts = norm_ts(rec.get("ts"))
+    c.run_data.setdefault("run_id", c.run_id)
+    c.run_data["last_heartbeat_at"] = ts
+    if d.get("pid") is not None:
+        c.run_data["pid"] = _int(d.get("pid"))
+    c.run_data["alive"] = 1
+
+
+def _on_run_finished(rec: dict, d: dict, c: _Ctx) -> None:
+    c.run_data.setdefault("run_id", c.run_id)
+    c.run_data["status"] = str(d.get("status") or "completed")
+    c.run_data["alive"] = _int(d.get("alive")) or 0
+    c.run_data["ended_at"] = norm_ts(rec.get("ts"))
+    if d.get("exit_code") is not None:
+        c.run_data["exit_code"] = _int(d.get("exit_code"))
+    if d.get("pid") is not None:
+        c.run_data["pid"] = _int(d.get("pid"))
+    c.events.append(_base(rec, "lifecycle", text="run.finished"))
 
 
 _HANDLERS: dict[str, Callable[[dict, dict, _Ctx], None]] = {
@@ -423,11 +482,24 @@ _HANDLERS: dict[str, Callable[[dict, dict, _Ctx], None]] = {
     "permission.resolved": _on_permission_resolved,
     "compression.progress": _on_compression,
     "turn.finished": _on_turn_finished,
+    "run.started": _on_run_started,
+    "run.heartbeat": _on_run_heartbeat,
+    "run.finished": _on_run_finished,
 }
 
 
 def _session_status(c: _Ctx) -> str:
-    """会话终态：取八态口径里最严重的那个（配额 > 失败 > 中断 > 成功 > 运行中）。"""
+    """会话终态：优先取 turn.finished 显式声明的九态终态（最严重者优先），
+    没有显式值时退回旧的原因/文本推断（配额 > 失败 > 中断 > 成功 > 运行中）。"""
+    explicit = set(c.turn_statuses)
+    if explicit & {"failed", "denied", "timeout", "quota_limited"}:
+        for pref in ("quota_limited", "timeout", "denied", "failed"):
+            if pref in explicit:
+                return pref
+    if "interrupted" in explicit:
+        return "interrupted"
+    if "success" in explicit and not (explicit - {"success"}):
+        return "success"
     reasons = set(c.turn_reasons)
     texts = " ".join(e.error_text for e in c.events if e.error_text).lower()
     if "429" in texts or "quota" in texts or "usage limit" in texts:
@@ -438,6 +510,8 @@ def _session_status(c: _Ctx) -> str:
         return "interrupted"
     if "end_turn" in reasons:
         return "success"
+    if explicit:
+        return sorted(explicit)[0]
     return "running" if c.events else "unknown"
 
 
@@ -504,5 +578,6 @@ def parse(path: str | Path, cli: str = "oagent") -> list[SessionDoc]:
         prompt_summary=head(c.first_prompt, 200),
         output_summary=head(c.last_answer, 200),
         tool_trace=head(",".join(dict.fromkeys(c.tool_names)), 300),
+        run_data=dict(c.run_data),
     )
     return [doc]

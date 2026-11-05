@@ -48,7 +48,7 @@ policies/ schemas/ templates/ examples/   # 机判策略、卡库 JSON Schema、
 registry.legion.yaml # 战线登记（入库真源，3 个 division）；projects.yaml 是本机接线，不入库
 scripts/             # 门禁与运维（all_gate / legion_check / legion_preflight / secret_scan / safe_commit）
 hermes_dispatch/     # cron 模板 + profile ACL（engineer/reviewer/readonly 三档）
-docs/                # 规范层 01~07 + 09-glossary + adr/；记录层 00_~09_
+docs/                # 规范层 01~07 + 09-glossary + adr/；记录层 00_~10_（续号会涨，见 docs/README.md §1）
 ```
 
 ## 快速开始
@@ -65,8 +65,9 @@ bash scripts/all_gate.sh        # → ALL_GATE_OK
 
 ```
 SECRET_SCAN_OK
-218 passed, 1 skipped            # 本仓测试（含 tests/test_doc_facts.py 文档事实对账 9 条）；
-                                 # 用例随卡增长，此数是 2026-11-04 快照，以 pytest 实跑输出为准
+221 passed, 1 skipped            # 干净克隆实跑（含 tests/test_doc_facts.py 文档事实对账 12 条）；
+                                 # 用例随卡增长，此数是 2026-11-04 快照，以 pytest 实跑输出为准。
+                                 # 未提交的工作树会更多（当日在途改动都算进去），别拿它当基线
 AGENT_EVAL_OK cases=14 deny=10   # v1 守卫评测
 EVALS_OK total=12 deny=9         # v2 golden（agentops_hub.evals，经 tests/test_evals.py 跑）
 LEGION_OK divisions=3 drift=0
@@ -84,23 +85,28 @@ python3 scripts/legion_check.py              # 战线登记对账
 python3 scripts/legion_preflight.py          # 自治 tick 开工前逐战线台账预检（含暂存压力读数）
 ```
 
-⚠ **v1 的便捷命令在新克隆上不会自己找到现场**——被 `.gitignore` 判为运行产物的
-`backlog.yaml` / `lessons.yaml` / `projects.yaml` 需要手工从模板铺一份：
+v1 的三个加载器现在**自带模板回退**（教训 `HC-09`，2026-11-04 收编）：裸克隆上不铺现场
+也能跑，会往 stderr 打一行 `*_FALLBACK` 说明它用的是评审夹具——那是正常状态，不是配错了。
+只有 `projects.yaml` 仍要先铺（它必然写着本机绝对路径，属本地接线，不在回退口径内）：
 
 ```bash
-cp agentops/loop/backlog.example.yaml    agentops/loop/backlog.yaml    # → BACKLOG_OK tasks=14
-cp agentops/memory/lessons.example.yaml  agentops/memory/lessons.yaml
-cp templates/projects.example.yaml       projects.yaml
-cp agentops/guard/paths.example.yaml     agentops/guard/paths.yaml     # 可不铺，guard 加载器已回退
-python3 -m agentops.loop.plan --check                                   # 卡库格式校验
-python3 -m agentops_hub.loop --check                                    # v2 中枢体检
+cp templates/projects.example.yaml       projects.yaml                 # 改 id / repo / gates
+python3 -m agentops.loop.plan --check                                   # → BACKLOG_FALLBACK + BACKLOG_OK tasks=14
+python3 -m agentops.memory.check                                        # → LESSONS_FALLBACK + LESSONS_OK count=5
+python3 -m agentops.inventory                                           # → REGISTRY_FALLBACK + INVENTORY_OK agents=3 drift=0
+python3 -m agentops_hub.loop --check                                    # v2 中枢体检（坏配置逐行 FAIL，不再崩栈）
 ```
 
-`python3 -m agentops.inventory` 目前**无模板可铺**（`agentops/registry.yaml` 连 `.example` 都没有），
-战线对账请改用 `scripts/legion_check.py`。逐条根因与绕法见
-[`docs/07-adoption-guide.md`](docs/07-adoption-guide.md)「全新克隆的已知断口」，
-对应教训 [`HC-09`/`HC-12`](docs/03_自我学习日志.md)（`HC-12` 已修复并收编，模板现在自指自洽：
-`python3 -m agentops.memory.check --file agentops/memory/lessons.example.yaml` → `LESSONS_OK`）；
+要投产就用现场文件覆盖模板（`cp agentops/loop/backlog.example.yaml agentops/loop/backlog.yaml` 起步）：
+现场存在时优先级高于模板，回退只补空位。`agentops.inventory` 的模板是
+`agentops/registry.example.yaml`（此前**连 `.example` 都没有**，见 `HC-09` 第 2 条）；
+战线级对账仍以 `scripts/legion_check.py` 为准，它已把 `registry.legion.yaml` 与
+`projects.yaml` 的卡库指向做成同一条比对（启用位不一致 = drift，停用位 = `LEGION_WARN`）。
+逐条根因与复算口径见 [`docs/07-adoption-guide.md`](docs/07-adoption-guide.md)「全新克隆的已知断口」，
+对应教训 [`HC-09`/`HC-10`/`HC-12`/`HC-13`](docs/03_自我学习日志.md)（`HC-12`：模板自身也必须自指自洽，
+`python3 -m agentops.memory.check --file agentops/memory/lessons.example.yaml` → `LESSONS_OK`；
+`HC-13`：跑完上面四条命令 `git status` 不该多 `??`——`/data/` 与 `agentops/registry.yaml` 属运行现场，
+由 `.gitignore` 兜住，反向判据是模板与入库真源不许被同一规则误伤）；
 别把单条命令当门禁，承诺以 `all_gate.sh` 为准。
 
 会话执行看板（只读：解析各 agent CLI 历史会话 → 任务/失败/经验统计）：
@@ -114,6 +120,16 @@ PYTHONPATH=. python3 -m hermes_board analyze               # 状态收口 + 归�
 PYTHONPATH=. python3 -m hermes_board kpi                   # 终端打印核心指标
 PYTHONPATH=. python3 -m hermes_board report                # 生成 Markdown/JSON 报告
 PYTHONPATH=. python3 -m hermes_board serve                 # 本地只读 Web 看板 127.0.0.1:8788
+```
+
+本地小模型 agent（`oagent`，Ollama 推理；安装后同名 `oagent` 命令与 `python3 -m oagent` 等价）：
+
+```bash
+PYTHONPATH=. python3 -m oagent --version                          # 打印版本
+PYTHONPATH=. python3 -m oagent run "把 x 重构为 y" --mode ask --json   # headless 一次性任务（九态终态进看板）
+PYTHONPATH=. python3 -m oagent reflect --session last --db state/board.db      # 模型反思 → SQLite candidate
+PYTHONPATH=. python3 -m oagent lessons --status candidate --db state/board.db # 查看待审经验
+PYTHONPATH=. python3 -m oagent lessons --approve LESSON_ID --db state/board.db # 人工晋升 → 重建 promoted.md
 ```
 
 ## 任务卡法典（核心抽象）

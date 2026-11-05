@@ -28,8 +28,9 @@ def _head_sha(repo):
     return proc.stdout.strip() if proc.returncode == 0 else ""
 
 
-def load(path=LESSONS):
-    data = paths.load_yaml(path)
+def load(path=None):
+    """读教训库：现场 `lessons.yaml` 优先，缺失时回退入库模板（`HC-09`）。"""
+    data = paths.load_yaml_with_example(path or LESSONS, "LESSONS")
     with open(SCHEMA, encoding="utf-8") as fh:
         schema = json.load(fh)
     paths.validate(data, schema, "lessons")

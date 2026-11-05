@@ -3,6 +3,8 @@
 它回答三个问题
     1. 登记表里的每个 agent 的 `source_of_truth` 是否真实存在（幽灵条目）；
     2. 模板里的 MCP server 与登记表是否一致（有人偷偷加了第三个 server）；
+       下游专属的模板（`config/openclaw.json.example`、`host/hermes_config.host.yaml`）
+       在本仓不存在 → 只出 `WARN`，那意味着"这台机器没接那条战线"，不是漂移；
     3. 输出里绝不能出现密钥（只按白名单字段取数，并对结果再做一次模式拦截）。
 
 安全
@@ -27,8 +29,9 @@ SECRET = re.compile(
     r"(?i)(token|secret|password|api[_-]?key)\b[\"']?\s*[:=]\s*[\"']?[^\s,}]+")
 
 
-def load(path=REGISTRY):
-    data = paths.load_yaml(path)
+def load(path=None):
+    """读登记表：现场 `registry.yaml` 优先，缺失时回退入库模板（`HC-09`）。"""
+    data = paths.load_yaml_with_example(path or REGISTRY, "REGISTRY")
     with open(SCHEMA, encoding="utf-8") as fh:
         schema = json.load(fh)
     paths.validate(data, schema, "registry")
@@ -36,9 +39,10 @@ def load(path=REGISTRY):
 
 
 def _openclaw_servers():
+    """下游仓才有的 OpenClaw 模板；本仓缺它不是漂移，是「这台机器没接那条战线」。"""
     path = os.path.join(paths.WS, "config", "openclaw.json.example")
     if not os.path.exists(path):
-        return set(), [f"缺 OpenClaw 模板: {path}"]
+        return set(), [f"未接下游: 缺 OpenClaw 模板 {paths.rel(path)}（MCP 一致性未校验）"]
     with open(path, encoding="utf-8") as fh:
         data = json.load(fh)
     servers = set(((data.get("mcp") or {}).get("servers") or {}))
@@ -48,7 +52,7 @@ def _openclaw_servers():
 def _hermes_servers():
     path = os.path.join(paths.WS, "host", "hermes_config.host.yaml")
     if not os.path.exists(path):
-        return set(), [f"缺 Hermes 模板: {path}"]
+        return set(), [f"未接下游: 缺 Hermes 模板 {paths.rel(path)}（MCP 一致性未校验）"]
     data = paths.load_yaml(path)
     return set(data.get("mcp_servers") or {}), []
 
@@ -74,6 +78,7 @@ def _live_hermes():
 def collect(registry=None):
     registry = registry or load()
     problems = []
+    notices = []
     ids = [a["id"] for a in registry["agents"]]
     dup = sorted({i for i in ids if ids.count(i) > 1})
     if dup:
@@ -85,10 +90,10 @@ def collect(registry=None):
         if agent["ros_access"] == "full" and "rosclaw" not in agent["mcp_servers"]:
             problems.append(f"{agent['id']}: ros_access=full 却没有 rosclaw server")
 
-    oc_servers, oc_problems = _openclaw_servers()
-    problems += oc_problems
-    hermes_servers, h_problems = _hermes_servers()
-    problems += h_problems
+    oc_servers, oc_notices = _openclaw_servers()
+    notices += oc_notices
+    hermes_servers, h_notices = _hermes_servers()
+    notices += h_notices
     if hermes_servers and hermes_servers != {"rosclaw"}:
         problems.append(
             f"Hermes 模板 mcp_servers 必须恰好 rosclaw，实得 {sorted(hermes_servers)}")
@@ -117,6 +122,7 @@ def collect(registry=None):
         "openclaw_mcp_servers": sorted(oc_servers),
         "hermes_mcp_servers": sorted(hermes_servers),
         "live_hermes": _live_hermes(),
+        "notices": notices,
         "drift": problems,
     }
     return snapshot, problems
@@ -145,6 +151,8 @@ def main(argv=None):
     paths.write_json(args.out, snapshot)
     if args.json:
         print(json.dumps(snapshot, ensure_ascii=False, indent=2, sort_keys=True))
+    for notice in snapshot["notices"]:
+        print(f"WARN {notice}")
     for problem in problems:
         print(f"DRIFT {problem}")
     if problems:
