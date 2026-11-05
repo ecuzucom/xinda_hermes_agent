@@ -17,6 +17,7 @@
 """
 import importlib.util
 import os
+import re
 import shutil
 
 import pytest
@@ -157,10 +158,71 @@ def test_legion_backlog_is_not_ignored():
     assert out.returncode != 0, f"{path} 被 .gitignore 命中，无法成为入库真源"
 
 
+_LEDGER_ROW = re.compile(
+    r"^- id: (?P<id>\S+) · (?P<status>[^\s·]+) · (?P<risk>[^\s·]+) · "
+    r"(?P<owner>[^\s·]+) ——",
+    re.M,
+)
+
+
+def _ledger_rows(doc):
+    """把 `docs/04` 的卡行解析成 {卡号: (status, risk_level, owner)}。"""
+    return {
+        m.group("id"): (m.group("status"), m.group("risk"), m.group("owner"))
+        for m in _LEDGER_ROW.finditer(doc)
+    }
+
+
+def _mirror_mismatches(tasks, doc):
+    """真源 vs 人读镜像的字段级对账，返回可读的失配列表（空列表 == 一致）。
+
+    本函数只比 `docs/04` 人读视图**实际携带**的三个字段。`priority` 不在镜像里，
+    所以它不受本门保护 —— 这是如实的边界，不是漏了：要护它得先给镜像加一列。
+    """
+    rows = _ledger_rows(doc)
+    bad = []
+    for t in tasks:
+        tid = t["id"]
+        if f"id: {tid}" not in doc:
+            bad.append(f"{tid}: 台账视图缺少这张卡")
+            continue
+        if tid not in rows:
+            bad.append(f"{tid}: 镜像行的字段列不合格式（应为 `- id: X · status · risk · owner ——`）")
+            continue
+        want = (str(t["status"]), str(t["risk_level"]), str(t["owner"]))
+        if rows[tid] != want:
+            bad.append(f"{tid}: 镜像={rows[tid]} 真源={want}")
+    for tid in sorted(set(rows) - {t["id"] for t in tasks}):
+        bad.append(f"{tid}: 镜像里有、卡库里没有（反向漂移）")
+    return bad
+
+
 def test_ledger_doc_mirrors_every_card_in_machine_truth():
-    """人读镜像必须与机器真源逐卡同名，否则又变成两份各改一半。"""
+    """人读镜像必须逐卡逐字段等于机器真源，只比卡号挡不住「两份各改一半」。
+
+    FC-21 / 教训 HC-22：断言曾只有一句 `f"id: {t['id']}" not in doc`，于是把卡的
+    status 从 planned 改回 backlog 而不动镜像，all_gate.sh 照样全绿。
+    """
     from agentops.loop import plan
     data = plan.load(os.path.join(WS, "agentops/loop/legion-backlog.yaml"))
     doc = open(os.path.join(WS, "docs/04_军团台账.md"), encoding="utf-8").read()
-    missing = [t["id"] for t in data["tasks"] if f"id: {t['id']}" not in doc]
-    assert missing == [], f"台账视图缺少卡: {missing}"
+    bad = _mirror_mismatches(data["tasks"], doc)
+    assert bad == [], "台账镜像与机器真源失配:\n  " + "\n  ".join(bad)
+
+
+def test_ledger_mirror_assertion_is_not_hollowed_out():
+    """自检：断言必须真的会判红——改坏一个字段就得不一致，否则它又是空炮。"""
+    tasks = [{"id": "FC-99", "status": "planned", "risk_level": "auto", "owner": "engineer"}]
+    good = "- id: FC-99 · planned · auto · engineer —— 示例\n"
+    assert _mirror_mismatches(tasks, good) == []
+    drifted = "- id: FC-99 · backlog · auto · engineer —— 示例\n"
+    assert any("FC-99" in m for m in _mirror_mismatches(tasks, drifted)), "status 漂移没被判出"
+    risk_drifted = "- id: FC-99 · planned · human · engineer —— 示例\n"
+    assert any("FC-99" in m for m in _mirror_mismatches(tasks, risk_drifted)), "risk 漂移没被判出"
+    owner_drifted = "- id: FC-99 · planned · auto · documenter —— 示例\n"
+    assert any("FC-99" in m for m in _mirror_mismatches(tasks, owner_drifted)), "owner 漂移没被判出"
+    assert any("FC-99" in m for m in _mirror_mismatches(tasks, "")), "缺卡没被判出"
+    ghost = "- id: FC-98 · planned · auto · engineer —— 幽灵\n"
+    assert any("FC-98" in m for m in _mirror_mismatches(tasks, ghost)), "反向漂移没被判出"
+    sloppy = "- id: FC-99 | planned | auto | engineer\n"
+    assert any("不合格式" in m for m in _mirror_mismatches(tasks, sloppy)), "坏行式没被判出"

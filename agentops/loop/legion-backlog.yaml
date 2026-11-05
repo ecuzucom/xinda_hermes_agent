@@ -344,6 +344,7 @@ tasks:
       - "复算：git -C <ws>/inspect_robot_ws status --porcelain | grep '?? doc/'"
       - "复算：git -C <ws>/inspect_robot_ws worktree list | wc -l → 10"
       - <ws>/inspect_robot_ws/doc/ddd-refactor-plan-2026-11.md（AG-15~18 的施工蓝图与上下文裁定）
+      - "执行陷阱（2026-11-05 派单后补）：未跟踪文件不随 worktree 复制，新切的 agent/* worktree 里这 6 份 doc/ 根本不存在，约束第二条与本卡目标互斥；落卡时须在主工作树只 stage 这 6 个显式路径，或先把文件复制进 worktree 再提交，二选一并写进结果"
     constraints:
       - 只提交文档，不与在途代码改动（ci/static.sh +29 行、host/hermes_config_check.py +210 行）混进同一提交
       - 提交走项目自身 AGENTS.md 的 worktree + agent/* 分支 + ff-merge 规矩，不在主工作树直接 commit
@@ -354,9 +355,10 @@ tasks:
       - 新 worktree 内该方案文件可读（任取一个 agent/* 分支 worktree 验证）
     evidence:
       - docs/12_四战线勘察增量_Phase3_20261105.md §4
+      - "已派单 t_6da1fb1f（documenter，2026-11-05）：随卡下发上面「执行陷阱」一行；done 判据仍以 ls-files 复算为准"
     risk_level: auto
     owner: documenter
-    status: backlog
+    status: planned
     approval: none
     allowed_paths:
       - docs/
@@ -379,9 +381,10 @@ tasks:
       - docs/11 的「无 CI」缺口行更新为已闭环并给复算路径
     evidence:
       - docs/12_四战线勘察增量_Phase3_20261105.md §5
+      - "已派单 t_0a8bfc61（engineer，2026-11-05）：随卡约束「不得为让 CI 看起来绿而把 all_gate 任一环节降级为可选」；本机无远端实跑，结果须如实标注仅静态编写"
     risk_level: auto
     owner: engineer
-    status: backlog
+    status: planned
     approval: none
     allowed_paths:
       - .github/
@@ -478,6 +481,7 @@ tasks:
     evidence:
       - docs/03_自我学习日志.md 候选轨（本条成因与姿势纠正）
       - docs/12_四战线勘察增量_Phase3_20261105.md §2
+      - "已派单 t_57479c1b（engineer，2026-11-05）：核心验收为「人为把某战线 repo 指到前缀目录时检查必须变 RED」；FC-14 因同改 tests/test_legion.py 压在它之后派"
     risk_level: auto
     owner: engineer
     status: planned
@@ -508,6 +512,7 @@ tasks:
       - "python3 -m pytest tests/ -q 含目录型 lessons 路径的用例（先 RED 后 GREEN）"
     evidence:
       - docs/12_四战线勘察增量_Phase3_20261105.md §5.5
+      - "已派单 t_ba9aea72（engineer，2026-11-05）：随卡约束「不得用 try/except 吞 IO 错、不得改 yiye-main 的 lessons 路径来绕过」——解析不到必须显式记成缺口"
     risk_level: auto
     owner: engineer
     status: planned
@@ -519,3 +524,36 @@ tasks:
       - agentops/loop/legion-backlog.yaml
     depends_on: []
     priority: 89
+
+  - id: FC-21
+    objective: 把人读台账镜像的镜像断言从「卡号在场」升级为「逐卡逐字段对账」——docs/04 声称镜像机器真源，但 mirror 用例只比 id，status/risk_level/owner 三字段随便漂移都判绿（2026-11-05 实弹：FC-15/FC-16 真源已改 planned、镜像仍写 backlog，all_gate.sh 427 passed）
+    inputs:
+      - "复算：把 legion-backlog.yaml 任一卡的 status 从 planned 改成 backlog、docs/04 不动，python3 -m pytest tests/test_clone_bootstrap.py -q → 现在会绿（这就是本卡要修的洞）"
+      - "tests/test_clone_bootstrap.py::test_ledger_doc_mirrors_every_card_in_machine_truth（现仅一句 `f\"id: {t['id']}\" not in doc`）"
+      - "docs/04_军团台账.md 的卡行格式：`- id: FC-NN · status · risk · owner ——`"
+      - docs/03_自我学习日志.md HC-22（本卡成因）
+    constraints:
+      - 断言强度只能升不能降：不得靠放宽镜像文本格式（少比一个字段）来凑绿
+      - 必须自带反向自检用例——故意让一个字段不一致，断言必须判红；没有这条自检就视为本卡未完成（HC-20 的 test_*_is_not_hollowed_out 是同一手法）
+      - 只裁 tests/ 与 docs/04 的对账口径，不改卡库 schema、不动 schemas/、不碰 agentops_hub/（他人卡 t_ba9aea72 在改）
+      - 与 t_57479c1b（FC-19）无文件冲突：本卡只改 test_clone_bootstrap.py，不碰 tests/test_legion.py
+    acceptance:
+      - "python3 -m pytest tests/test_clone_bootstrap.py -q 含 status/risk_level/owner 三字段的逐卡对账用例，且先给出 RED 证据（改坏 status 必须判红）再 GREEN"
+      - "自检用例 test_ledger_mirror_assertion_is_not_hollowed_out 实跑通过：三字段各自漂移、缺卡、幽灵卡、坏行式六种情况都要判红"
+      - "如实写明边界：priority 不在人读视图的列里，不受本门保护（要护它得先给 docs/04 加一列，属后续卡）"
+      - "bash scripts/all_gate.sh → ALL_GATE_OK；本卡 status 改 done 并在 evidence 追加实测输出"
+    evidence:
+      - docs/03_自我学习日志.md HC-22（本次实测：改状态不改镜像仍 ALL_GATE_OK）
+      - "已落地（2026-11-05，本卡由协调者亲做——engineer 已有 t_57479c1b/t_0a8bfc61/t_ba9aea72 三张在飞，不再压第四张）：断言改为逐卡比 status/risk_level/owner 三字段 + 反向漂移 + 坏行式；判红证据为真数据上人为把 FC-15 镜像改回 backlog → `[\"FC-15: 镜像=('backlog', 'auto', 'documenter') 真源=('planned', 'auto', 'documenter')\"]`，同一函数对未改动的 docs/04 返回 []"
+      - "复算：python3 -m pytest tests/test_clone_bootstrap.py -q → 11 passed（含 test_ledger_mirror_assertion_is_not_hollowed_out 六种判红情形自检）"
+      - "边界如实：priority 不在人读视图的列里，不受本门保护；要护它需先给 docs/04 的卡行加一列，属后续卡"
+    risk_level: auto
+    owner: engineer
+    status: done
+    approval: none
+    allowed_paths:
+      - tests/
+      - docs/
+      - agentops/loop/legion-backlog.yaml
+    depends_on: []
+    priority: 90
