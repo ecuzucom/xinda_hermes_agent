@@ -1017,6 +1017,7 @@ tasks:
     evidence:
       - "2026-11-05 19:41 复测：`bash -n` 仍报行 219 EOF；mtime 18:59:47 未推进，说明不是「正被写的瞬时态」而是停在未完成改动上"
       - "本卡登记时未动代码：缺陷定位（行 147 的引号配对）来自只读 `grep` + `sed -n '205,225p'`，未写入他人文件；号取 FC-34（FC-32/FC-33 已被派单限流卡与工具面卡占用，FC-28 为 config_surface_audit 预留）"
+      - "2026-11-05 19:52 由本会话代修完成（起因：FC-22 执行卡 `t_49f9e129` 在 elapsed 2728s > limit 2700s 被熔断 kill，把它正写到一半的 `--body-file` 改动留在不可解析态）：行 147 的引号缺陷改为 `case \"$REAL_PATH\" in \"$SPOLL_REAL\"/*)` 前缀判定，四道校验与 16KB 上限一条未放宽；另按该卡自己写的用例 `tests/static/test_hermes_kanban_submit_body_file.py` 补完两处未完成（`BODY_SOURCE`/审计 `source` 与 `body_sha`，并把正文路径改交绝对路径以摆脱 cwd 依赖、去掉会清零 `body_bytes` 审计字段的 else 分支）。复算：`bash -n` 退出 0 且 `for f in <ws>/inspect_robot_ws/host/*.sh; do bash -n $f; done` 全清；该用例 7 passed 且连跑三次幂等（顺手修了它自己 `os.path.exists` 判不出断链导致的残留符号链接）；`--dry-run` 审计 `body_bytes` 与文件字节逐位一致（spool 内 71 字节文件 → `body_bytes=71`）。**状态仍留 planned**：acceptance 第 5 条「真实提交一次并回报 task」未做——用户 2026-11-05 裁定只让 `t_b7588184` 统筹，本会话不建卡；且 inspect_robot_ws 侧改动尚未提交（属该项目自己的提交流）"
     risk_level: auto
     owner: engineer
     status: planned
@@ -1026,3 +1027,46 @@ tasks:
       - tests/
     depends_on: []
     priority: 92
+
+  - id: FC-35
+    objective: 给 `hermes_board` 补「统筹卡分派与执行进度」这一层只读观察面并把它接进监听——看板此前只能看九态任务口径，看不见 hermes 看板自己的状态机（谁在统筹、派了谁、哪张停滞、哪张超预算、哪张在等放行）；同日再把「本地 qwen（Ollama）vs 云端 kimi 通道」的差别按实测落成记录层（`docs/13_本地qwen与云端通道对智能体的影响_20261105.md`），让换档争论有数可对
+    inputs:
+      - "看板库形态：`~/.hermes/kanban/boards/<slug>/kanban.db` 的 `tasks/task_links/task_events`，时间戳是 epoch 秒整数；`assignee='coordinator'` 即统筹卡；本机四板实测 `inspect-robot-ws{archived:5,blocked:9,done:10,running:3} xinda-zy{blocked:1} yiye-main{blocked:1} hermes-agent{}`"
+      - "分派归属两条通道的实测计数：`task_links` 2 行、`created` 事件带非空 `creator_task_id` 5 条（`link_evidence` 当场给出这两个数）；外部派单（OpenClaw 白名单脚本）建的卡 `creator_task_id` 为 null，只能退时间窗——历史两板走 `creator_task_id`、现役统筹卡 `t_b7588184` 走 `time_window`"
+      - "停滞与超预算是两把独立尺子：`last_heartbeat_at` 年龄 > stall_minutes 记停滞，`elapsed > max_runtime_seconds` 记超预算；现网实例同时存在两种（`t_49f9e129` 2728s>2700s 被 kill、`t_a6c72251` 心跳 2s 前但 5470s>5400s）"
+      - "通道对照的数据底座（每条都在当日跑过、输出与文档表内一致）：`tasks.model` × `errors.TERMINAL_SQL` 的收口率、`1.0*duration_ms/num_turns` 的分位数、`model_calls.endpoint_kind` 的调用级错误分布；复算命令逐条写在 `docs/13` §2~§5 的代码块里"
+    constraints:
+      - "看板库与九态口径分开统计、互不并入：hermes 的 todo/ready/running/blocked/done/archived 是调度状态机，并入失败率分母会让数字随排队长度漂移；`errors.TERMINAL_STATUSES`/`TERMINAL_SQL` 与 kpi 分母一行不动"
+      - "严格只读：`store.connect_readonly`（SQLite `mode=ro`）+ 用例断言前后 sha256 一致且不落 `-wal/-shm`；库缺失只报 `missing_db`，绝不顺手建库或建 `HERMES_HOME` 目录"
+      - "`serve` 的 `/api/kanban` 是 filters 口径的唯一例外并在模块 docstring 里写明原因：它读的是外部看板库，不吃中枢库的筛选键，两套口径不许互相假装一致"
+      - "监听指纹 `signature()` 只放绝对量（status、`last_event_at`、`heartbeat_at`、`consecutive_failures`、越限布尔），不放随轮询漂移的 `elapsed`/心跳年龄——否则每轮空播报，监听退化成刷屏机；用例分别钉住「时钟走 120s 不跨阈值⇒指纹不变」与「跨停滞阈值⇒必变」"
+      - "推断不许说成链接：`attribution` 字段如实标 `time_window` 或 `creator_task_id`，README 同步写明两通道与实测计数"
+      - "`docs/13` 是记录层快照、不构成路由裁定：废弃云端档不得作兜底（`03-gate-rules.md` R11）与「复杂任务交另一条 CLI 通道」两项人类裁定不在本卡复议；文档内不引任何凭据面，恢复云端档仍需 R10 的授权 + 单词探针"
+      - "本卡不回改统筹卡状态：FC-34 的修复只在 evidence 留可复算注记，`status` 保持 planned——它 acceptance 第 5 条要真实建卡，而用户裁定「只让 `t_b7588184` 统筹，我盯进度」，代派属越权"
+    acceptance:
+      - "`python3 -m pytest tests/test_kanban_watch.py -q` → 14 passed（覆盖两通道归属、停滞/超预算独立性、受阻原因取自事件、`last_event` 按时间戳而非插入序、缺失库不建库、只读不改库、CLI 走 `HERMES_HOME` 且不需要中枢库、`/api/kanban` 与 CLI 同源、预算仪表与「无预算不渲染 `/None`」）"
+      - "`PYTHONPATH=. python3 -m hermes_board kanban` 对四板出分派树与「受阻待放行」清单；`kanban --watch 120` 只在指纹变化时出一段（本卡落地时该监听已替代此前的 ad-hoc `hermes kanban list` 轮询）"
+      - "在跑卡出「已跑/预算」两段（实测 `run=2293s/2700s`），使超预算在被 kill 之前可读——动机是一条现成事后证据：`gave_up: elapsed 2411s > limit 2400s`"
+      - "`docs/13` 每个数字旁边有当日执行过的复算命令，且局限如实：`tasks.task_type` 全库仅 5 条非空（任务组合不可比）、本地 45/46 条失败 `error_type` 为空（观测缺口不是能力证据）、`tool_calls.duration_ms` 本地求和 0 云端 NULL（切不开工具占比）、kimi 家族只有 6 条任务故不比能力只比可用性"
+      - "`bash scripts/all_gate.sh` → ALL_GATE_OK；`docs/README.md` §2 为本卡新增的记录层文档留名（`test_every_file_under_docs_is_indexed`）"
+    evidence:
+      - "四次提交入库并已推 main：`be48596`（观察层 + 监听）、`cc5eba0`（归属改为「优先结构链、无链才退时间窗」+ 修 `--watch` 空轮刷屏）、`0fc5db9`（「已跑/预算」仪表 + slim 投影补 `max_runtime_seconds`）、`b1975dc`（`docs/13` 对照与 `docs/README.md` 登记）"
+      - "自我更正一次并如实留痕：`be48596` 那句「看板库里 `task_links` 为空、`creator_task_id` 为 null，父子分派没有结构化链接」是**以偏概全**（当时只看了最近 8 条 `created`）；全量复算是 `task_links=2 / 非空 creator_task_id=5`，故 `cc5eba0` 改成优先结构链、无链才退时间窗，README 与模块 docstring 同步纠偏"
+      - "落地当天即被现网验证：新仪表出 `t_49f9e129 run=2293s/2700s`，约 7 分钟后该卡 `gave_up: elapsed 2728s > limit 2700s` 被熔断 kill——而它 kill 时留在磁盘上的是**不可解析的派单唯一入口**（他人未提交的 `--body-file` 改动），本会话据此代修了 FC-34 的缺陷面，见该卡 evidence 19:52 行"
+      - "`python3 -m pytest tests/test_kanban_watch.py -q` → 14 passed；全量 `python3 -m pytest -q` → 482 passed（含他人 FC-24 在途改动）；`check_privacy.py docs` 与 `check_secrets.py .` hits=0"
+      - "`docs/13` 头条三条实测（复算命令在文档内）：本地 575 条终态任务失败率 8.0%、其中通道类 0 条；云端现役四档 3004 条失败率 31.8%、失败中 932/954=97.7% 是 `quota_limited/auth_failed/model_unavailable`；剔除通道类后收口率云端 98.9% vs 本地 92.0%。每轮墙钟 p50 本地 26s vs 云端 8~9s，端到端差到 ~9 倍的主因是轮次（本地 p50 10 轮 vs `glm-5` 4 轮），均值 351s/轮被 13 条长尾拉起（每轮>600s、13/13 收口成功）"
+      - "可用性侧：`kimi-k2.5` 348 调用 304 次 `quota_limited`（87.4%）、`kimi` 别名 376/109、`moonshot-v1-32k` 6/6 `auth_failed`、`kimi-k2.7-code` 1/1 `auth_failed`、`kimi-k3.1-pro` 已按裁定摘除（当日实测 401）；本地瓶颈是配置的并行度而非显存碎片——`OLLAMA_NUM_PARALLEL=1`、`OLLAMA_MAX_LOADED_MODELS=1`、调优 drop-in `unit_installed=1`（`bash scripts/install_ollama_tuning.sh --check` → `running_lanes=2`）"
+      - "范围如实：本卡只出观测与建议，不改模型档位、不改 `TERMINAL_SQL`、不建卡、不动他人卡片状态；`docs/13` §6 的三条「对形态的含义」标注为输入而非裁定"
+    risk_level: auto
+    owner: engineer
+    status: done
+    approval: none
+    allowed_paths:
+      - hermes_board/kanban.py
+      - hermes_board/cli.py
+      - hermes_board/server.py
+      - tests/test_kanban_watch.py
+      - docs/13_本地qwen与云端通道对智能体的影响_20261105.md
+      - docs/README.md
+    depends_on: []
+    priority: 70
