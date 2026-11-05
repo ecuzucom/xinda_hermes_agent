@@ -113,4 +113,5 @@ lessons:
   expires_at: '2027-04-30'
   scope: credential_hygiene
   status: active
-  note: FC-28 尚未入库（legion-backlog.yaml 与 docs/04 当日被在飞的 FC-24 占用，单写者规矩下不替他人提交半成品）
+  note: FC-28 已取号入库（legion-backlog.yaml + docs/04 同批，status planned、工具未落地）；此前压着
+    未登的原因是当日这两份文件被在飞的 FC-24 占用，单写者规矩下不替他人提交半成品
