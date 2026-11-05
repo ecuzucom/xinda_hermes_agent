@@ -279,22 +279,22 @@ tasks:
     priority: 88
 
   - id: FC-13
-    objective: xinda 战线真源与热区源码收编——后端仓本身健康（xinda-consume 188 commits、6171/6362 .java 已跟踪），真实缺口是战线 source_of_truth 的 DDD_BLUEPRINT 与 AGENTS.md 不在任何真仓里，外加迁移热区 191 个 .java 未跟踪（HC-05 的补齐批次）
+    objective: xinda 战线真源与热区源码收编——后端仓本身健康（xinda-consume 188 commits、6171/6362 .java 已跟踪），真实缺口是战线 source_of_truth 的 DDD_BLUEPRINT 与 AGENTS.md 不在任何真仓里，外加迁移热区 165 个 .java 未跟踪（HC-05 的补齐批次；该数随他人提交在动，引用前当场复算）
     inputs:
       - "复算：git -C <ws>/xinda_zy/xinda-consume rev-list --count HEAD → 188；ls-files '*.java' | wc -l → 6171（磁盘 6362）"
-      - "复算：git -C <ws>/xinda_zy/xinda-consume ls-files -o --exclude-standard | grep '\\.java$' | wc -l → 191"
+      - "复算：git -C <ws>/xinda_zy/xinda-consume ls-files -o --exclude-standard | grep '\\.java$' | wc -l → 165（2026-11-05 二次复算；同日上午记为 191，他人期间提交了 26 个 ⇒ 该数随他人 WIP 提交持续变动，落卡前必须当场复算，不得引用本行的历史值）"
       - "复算：git -C /tools ls-files --error-unmatch workspace/xinda_zy/AGENTS.md → 报错即未跟踪"
       - registry.legion.yaml（xinda 行 source_of_truth 与 known_gaps）
       - <ws>/xinda_zy/项目文档/DDD_BLUEPRINT_限界上下文地图_20261102.md
     constraints:
       - 蓝图与 AGENTS.md 归属哪个仓（收进 xinda-consume 还是独立文档仓）是拓扑决策，只出建议，由人裁定后执行
-      - 那 191 个未跟踪 .java 是他人 DDD 迁移 WIP，不得由本卡批量提交、不得 git clean、不得改其内容
+      - 那 165 个未跟踪 .java 是他人 DDD 迁移 WIP，不得由本卡批量提交、不得 git clean、不得改其内容
       - xinda-consume 内另有一次他 agent 正在暂存的重命名（agentops/backlog.yaml → agentops/loop/backlog.yaml），本卡不碰它的索引
       - 不得重写 /tools 父仓历史（930 项整机噪声与他人在途记录都在里面）
     acceptance:
       - "战线 source_of_truth 在真仓内可读：git -C <ws>/xinda_zy/xinda-consume ls-files | grep -c DDD_BLUEPRINT → ≥ 1（或人裁定的替代仓给出同形断言）"
       - "python3 scripts/legion_check.py → xinda-zy 行 known_gaps 与上面三条复算一致，drift=0"
-      - 191 个热区文件有明确处置记录（收编 / 保留待他人提交 / 拆分），三选一都算达标，唯独「无记录」不达标
+      - 热区未跟踪文件（当场复算得 165 个）有明确处置记录（收编 / 保留待他人提交 / 拆分），三选一都算达标，唯独「无记录」不达标
     evidence:
       - docs/12_四战线勘察增量_Phase3_20261105.md §2（含本卡初稿误判的更正块）
       - docs/03_自我学习日志.md（FC-19 的成因）

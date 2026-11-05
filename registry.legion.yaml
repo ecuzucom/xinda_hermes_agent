@@ -22,15 +22,15 @@ divisions:
   - id: xinda-zy
     repo: "<ws>/xinda_zy/xinda-consume（后端 xinda-psts-pro 仓；前端 <ws>/xinda_zy/xinda-psts-app 独立仓，2026-11-04 用户确认双子项目各自有仓）"
     stack: "Java 17 · Spring Boot 3.5 · Maven 29 模块"
-    ledger: "<ws>/xinda_zy/xinda-consume/agentops/loop/backlog.yaml（2026-11-05 另一 agent 的重命名正在暂存中：agentops/backlog.yaml → agentops/loop/backlog.yaml；真值表对齐落点，若该重命名被放弃则 legion_preflight 会重新判红，这是设计行为）"
+    ledger: "<ws>/xinda_zy/xinda-consume/agentops/loop/backlog.yaml（重命名已落地：agentops/backlog.yaml → agentops/loop/backlog.yaml，提交 9fe11f4665，2026-11-05 复算 git -C <repo> ls-files agentops/loop/backlog.yaml 有值；若该路径再被移走，legion_preflight 会判红，这是设计行为）"
     gate: "mvn -o -s <settings> -Djacoco.skip=true -pl <module> surefire:test（-Xmx1g 配方）"
     owner_profile: engineer
     risk_policy: "DDD_BLUEPRINT C1–C14 边界 + ADR-0001；重复域裁定 risk=human"
     source_of_truth: "<ws>/xinda_zy/项目文档/DDD_BLUEPRINT_限界上下文地图_20261102.md"
     known_gaps:
-      - "191 个 .java 未跟踪，集中在迁移热区（tms-monitor/application/dto 11、tms-dispatch/dto/safety 10、tms-ai/dto 10、order/application/dto 9、order/domain/valueobject 9、aftermarket/domain 7）⇒ HEAD 不可独立编译（HC-05）；复算 git -C <repo> ls-files -o --exclude-standard | grep '\\.java$'"
+      - "165 个 .java 未跟踪（2026-11-05 二次复算；同日上午记为 191，他人提交使该数在动 ⇒ 引用前必须当场复算），集中在迁移热区（tms-monitor/application/dto 11、tms-dispatch/dto/safety 10、tms-ai/dto 10、order/application/dto 9、monitor/domain/valueobject 9、aftermarket/domain 7）⇒ HEAD 不可独立编译（HC-05）；复算 git -C <repo> ls-files -o --exclude-standard | grep '\\.java$' | wc -l"
       - "战线真源不在任何仓里：source_of_truth 的 DDD_BLUEPRINT 与 xinda_zy/AGENTS.md 位于外层 /tools 杂仓且未跟踪 ⇒ 与 inspect 战线 FC-15 同形；复算 git -C /tools ls-files --error-unmatch workspace/xinda_zy/AGENTS.md"
-      - "取证陷阱：在 <ws>/xinda_zy 这一层跑 git 会打到 /tools 父仓（那里 workspace/xinda_zy 只跟踪 1 个文件），而真实后端仓在下一层 xinda-consume（188 commits，6171/6362 .java 已跟踪）——2026-11-05 有人据此误判「版本控制真空」并开出 P0，见 docs/03 候选轨"
+      - "取证陷阱：在 <ws>/xinda_zy 这一层跑 git 会打到 /tools 父仓（那里 workspace/xinda_zy 只跟踪 1 个文件），而真实后端仓在下一层 xinda-consume（188 commits，6171/6362 .java 已跟踪）——2026-11-05 有人据此误判「版本控制真空」并开出 P0，见 docs/03 HC-21；已由卡 FC-19 机判化（复算：三条战线的 repo 路径当日 rev-parse --show-toplevel 均等于自身，断言今日为真，价值在护下一次重构）"
       - "53 个 .flattened-pom.xml 被跟踪，正规 install 即污染（HC-04）"
 
   - id: yiye-main
