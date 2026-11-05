@@ -67,11 +67,11 @@ def _record_docs():
 
 
 def test_layer_classifier_recognizes_double_digit_record_docs():
-    """认层靠前缀 `-`/`_`，不靠编号首位是不是 0（docs/README.md §1 的铁律）。
+    r"""认层靠前缀 `-`/`_`，不靠编号首位是不是 0（docs/README.md §1 的铁律）。
 
     记录层续号滚到 `10_`/`11_` 时，旧判据 `0\d_` 会把它们错认成规范层，于是
     「散文里写的 scripts/* 必须存在」这类只该管规范层的断言开始判红记录层快照
-    （2026-11-05 实弹：docs/11 引用未来要落的 scripts/plan_to_cards.py 即红）。
+    （2026-11-05 实弹：docs/11 引用未来要落的记录层文档名即红）。
     """
     spec = _spec_docs()
     record = _record_docs()
