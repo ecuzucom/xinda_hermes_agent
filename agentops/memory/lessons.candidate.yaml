@@ -136,3 +136,13 @@ lessons:
   expires_at: '2027-04-30'
   scope: gate_attribution
   status: active
+- id: L-17
+  symptom: "四块看板的失败率/KPI 读出来是 0/0（看板侧「一切正常」），而库里明明有 29 条 timed_out、22 条 crashed、21 条 xinda 超时；同时 hub 面聚合失败率 38.4% 被当作优化基线写进判断"
+  root_cause: "两处口径错误叠加：① 运行时写入 task_runs.status 的词表（crashed/timed_out/done/completed/blocked/reclaimed/running）与归因层 TERMINAL_STATUSES 的六态**不相交**，聚合器按六态取交集 ⇒ 空桶被读成「没问题」，看不见与正常在同一个数里不可区分；② 聚合窗口里混着 2026-03 的一次限流事件（714 条 quota_limited 中 706 条在 3 月），把近 3 天真实值 25.4% 抬到 38.4%，基线因此指向一个早已不是约束的方向"
+  fix: "① 词表映射必须显式且全（scripts/kanban_failure_audit.py 只做映射不动尺子，未登记状态进 unmapped 并非零退出；牙齿用例证明「悄悄掉出分母」会判红）；② 引用失败率一律先按时间切片，聚合值只作对照不作方向，且把被撤回的那条数就地写进记录层；③ 判 timeout 前先看被杀时心跳是否新鲜——现网 76/76 新鲜（滞后 max 91s）⇒ 全部是「在算就被掐」，修法与卡死相反（拆卡 vs 加看门狗），混在一个桶里必然选错"
+  evidence_path: "docs/16_任务失败率分析_六条降失败率杠杆_20261106.md §1/§2/§3；agentops/loop/legion-backlog.yaml FC-47~51"
+  case: "tests/test_kanban_failure_audit.py::test_unmapped_status_is_reported_not_dropped; ::test_bucket_semantics_do_not_move_the_denominator; ::test_failure_rate_levers_are_measurable"
+  commit: a4d7fd7
+  expires_at: '2027-05-05'
+  scope: metric_visibility
+  status: active
