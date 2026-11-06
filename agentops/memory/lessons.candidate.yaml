@@ -146,3 +146,13 @@ lessons:
   expires_at: '2027-05-05'
   scope: metric_visibility
   status: active
+- id: L-18
+  symptom: "hub 面某 CLI 的会话数与派生事件数看起来「很多」，但同一份转录被算成两条：本机 openclaw 同一 sid 存在两份逐字节相同的改名快照（2,723 行／5,303,762B），board.db 里因此是两条会话、两轮完整的轮次与工具调用；另外采集面还可能把 `<sid>.jsonl.lock` 这类控制文件读成一条空事件会话"
+  root_cause: "采集器把「文件名」当会话身份：session_key 取 path.name，而 reset/delete 只是改名，后缀（含 ISO 时间戳）不同 ⇒ 同一份历史获得两个 key；源 glob 又以 `*` 收尾（`*.jsonl*`）把非转录的控制文件一起收进来，解析器对读不到 JSON 的行静默 continue ⇒ 不报错、不计数、产出一条幻影会话。两处都是「静默」把口径改变，而分母端看不见"
+  fix: "① 会话身份取文件名里 `.jsonl` 之前的 sid（`sources.transcript_key`），同 sid 且**字节数相同**才折叠、只留最新、并在 warnings 留痕 `duplicate_snapshot=N`；大小不同是同一会话的不同时期，两份都留（丢旧＝丢历史）；② 控制文件按后缀黑名单排除（`.lock/.pid/.tmp/.swp`），排除动作本身进 discover 路径而不是散在各适配器；③ 引用这类修复的读数时必须分开写「本地真实折叠了多少」与「形态已在但本机尚未观测到」——本机控制文件命中为 0，关掉的是竞态，不许写成消灭了 N 个幻影会话"
+  evidence_path: "docs/17_openclaw_legion参照系_会话采集面的健壮化_20261106.md §2/§3/§6；agentops/loop/legion-backlog.yaml FC-52"
+  case: "tests/test_sources_control_files.py::test_control_files_are_never_discovered; ::test_identical_snapshot_of_same_session_is_folded; ::test_different_size_snapshots_are_both_kept; ::test_other_sessions_with_same_size_are_not_folded"
+  commit: pending
+  expires_at: '2027-05-06'
+  scope: ingestion_identity
+  status: active

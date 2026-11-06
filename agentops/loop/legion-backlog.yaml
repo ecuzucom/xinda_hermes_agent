@@ -1623,3 +1623,222 @@ tasks:
     depends_on: []
     priority: 68
 
+  - id: FC-52
+    objective: 会话源发现面健壮化（取自 openclaw-legion 真实数据形态）：控制文件（`.jsonl.lock` / `.jsonl.tmp`）永不进采集面；同一会话 id 且字节数相同的快照只采最新一份并留痕，大小不同的两份（同会话不同时期）一律保留
+    inputs:
+      - "`/tools/ai-tools/openclaw-legion/openclaw/agents/main/sessions/` 实测：72 个文件中 21 个为 `<sid>.jsonl.deleted.<ISO>` 残骸，另有 `<sid>.jsonl.lock`（内含 `pid`、`createdAt`，残留 pid 56039）；`openclaw-config/agents/main/sessions/` 存在逐份副本"
+      - "本机 `~/.openclaw/agents/main/sessions/` 实测同一 sid 有两份 `…jsonl.reset.2026-03-23T21-11-58.820Z` 与 `…T21-14-30.415Z`，均 5,303,762B / 2,723 行，旧份是新份的逐行前缀 ⇒ 同一份历史被当两条会话"
+      - "`hermes_board/sources.py` 的 openclaw glob `*/sessions/*.jsonl*` 以 `*` 收尾会收进控制文件；`util.iter_jsonl` 对非 JSON 行静默跳过；`adapters/openclaw.py:27,34` 的 session_key 取文件名（含改名后缀）"
+    constraints:
+      - "只读源文件：本卡不得创建、改写、删除任何会话文件（sources.py 模块头的三条硬规则之一）"
+      - "折叠的判据是 (会话 id, 字节数)，不是字节数也不是文件名：不同会话恰好等大必须都保留；同会话大小不同必须都保留（丢掉旧的等于丢历史）"
+      - "折叠不许静默：留下的那条必须带 `duplicate_snapshot=N` 留痕，N 为被折叠的份数"
+      - "不在本卡改采集面的解析器与派生逻辑（分叉链、未知条目、usage 分别是 FC-53/FC-54/FC-55）"
+    acceptance:
+      - "用例：夹具里 `<sid>.jsonl` + `<sid>.jsonl.lock` + `<sid>.jsonl.tmp` 同时存在 ⇒ `discover()` 只返回转录文件本身"
+      - "用例：同 id 同字节两份 ⇒ 只留最新且 warnings 含 `duplicate_snapshot=2`；同 id 不同字节 ⇒ 两份都留且无该留痕"
+      - "用例：不同 id 同字节 ⇒ 不折叠；`transcript_key()` 对 `.jsonl` / `.jsonl.reset.<ISO>` / `.db` 三种名字各给正确答案"
+      - "`python3 -m pytest tests/test_sources_control_files.py tests/test_board.py tests/test_store_schema.py tests/test_derive_states.py -q` 全绿（既有采集/派生用例不得被改弱）"
+      - "`bash scripts/all_gate.sh` → ALL_GATE_OK"
+    evidence:
+      - "本轮实测：`python3 -m pytest tests/test_sources_control_files.py -q` → 6 passed；合跑既有三面 → 87 passed"
+      - "现网效果如实分开：`discover()` 1154 个源文件中 **1 组**带 `duplicate_snapshot=2`（改动前该组为 2 条会话，占 openclaw 侧 483 条的 0.2%）；**控制文件命中 0**（本机今日 2 个 `.tmp` 名为 `sessions.json.<uuid>.tmp`，不含 `.jsonl`，本就不被该 glob 命中；`.jsonl.lock` 只在会话进行中转瞬存在）⇒ 这一条关掉的是竞态而非已观测缺陷"
+      - "本轮未重采现场库（`state/board.db` 仍为 sessions 1043 条），折叠要等下一次 `ingest --replace` 才落到既有那条上"
+    risk_level: auto
+    owner: engineer
+    status: done
+    approval: none
+    allowed_paths:
+      - hermes_board/sources.py
+      - tests/
+      - "docs/17_openclaw_legion参照系_会话采集面的健壮化_20261106.md"
+      - "docs/04_军团台账.md"
+    depends_on: []
+    priority: 86
+
+  - id: FC-53
+    objective: 让适配器认转录里的父子分叉链：`parentId`/`parentUuid` 构成的多支不再被线性展开成重复轮次与重复工具调用（当前 `derive._turns_by_user` 按 user 消息顺序切轮、无父图去重）
+    inputs:
+      - "openclaw 会话条目字段含 `parentId`（链表式父子，天然支持分叉）；本仓 `adapters/*.py` 无任何 `get(\"parentId\")`/`get(\"parentUuid\")` 读取（grep 命中 0，仅 `anthropic.py:5` 文档串提到）"
+      - "`derive.py:91-104` 线性切轮 ⇒ 同一前缀分叉多支时各支都展开成事件"
+      - "本机实测限度：扫 openclaw 40 文件、codex 40 文件、claude 7 文件，parentId 多子的分叉 **0 处** ⇒ 本卡是 latent 缺口修复，不得写成「已消灭 N 条重复」"
+    constraints:
+      - "去重口径必须在**分母层**可见：分叉被剪掉的支数要计数并可查，不许静默丢支（丢支与重复计数是同一种错的两个方向）"
+      - "主链选择规则须写成单一函数并由用例钉住（不得散落在各适配器）"
+      - "不改 `TERMINAL_STATUSES` 与失败率分母定义；若去重导致某窗口失败率变化，须在 `docs/16` 追加一节说明是哪个桶的重复计数被剪"
+      - "不动并发 agent 持有的 `hermes_board/kanban.py`、`hermes_board/web.py`"
+    acceptance:
+      - "用例：构造 3 支分叉的夹具（共同前缀 2 轮 + 各支 1 轮）⇒ 轮次与工具调用计数等于主链口径的期望值，且被剪支数可读"
+      - "用例：无分叉的普通转录在改动前后计数**完全相同**（防回归，尤其防把正常历史剪掉）"
+      - "用例：`parentId` 缺失/自环/指向不存在父节点三种畸形各走确定的降级路径并留痕，不许抛异常打断整轮采集"
+      - "`bash scripts/all_gate.sh` → ALL_GATE_OK"
+    evidence:
+      - "登记时未改代码；0/87 的分叉计数与适配器不读 parentId 两条均由本轮 grep+扫描复算（`docs/17` §6）"
+    risk_level: auto
+    owner: engineer
+    status: planned
+    approval: none
+    allowed_paths:
+      - hermes_board/
+      - tests/
+      - "docs/17_openclaw_legion参照系_会话采集面的健壮化_20261106.md"
+      - "docs/04_军团台账.md"
+    depends_on: []
+    priority: 60
+
+  - id: FC-54
+    objective: 采集面的「未知条目」不许静默丢——按类型计数并可读，并把 openclaw 的 `type:\"custom\" / customType:\"model-snapshot\"` 纳入模型切换史
+    inputs:
+      - "`adapters/openclaw.py:47-49` 与 `adapters/anthropic.py:33-34`：无 `message` 字典的行直接 `continue`；全仓 grep `model-snapshot`、`customType`、首行 meta 字样命中 0"
+      - "参照格式：首行 `{type:\"session\",version:3,id,timestamp,cwd}` 与 `{type:\"custom\",customType:\"model-snapshot\"}`（记录 `provider`/`modelApi`/`modelId` 切换史）在 openclaw 转录里是常态条目"
+      - "近亲先例：`adapters/segments.py:541-544` 对未知 type 留痕为 lifecycle，说明这套口径在本仓可实现且不破坏派生"
+    constraints:
+      - "计数落点必须是可查询的（表列或既有 warnings/事件面），不许只在日志里过一遍"
+      - "「多少条没被认出来」要能按 CLI 分开看，否则一个 CLI 的格式漂移会被别家的正常量掩掉"
+      - "模型切换史入库只记 provider/model/modelApi 这类事实字段；**不得**读或写 baseUrl 里的凭据片段"
+      - "不得为让未知计数归零而放宽解析（那会把静默丢换成静默认）"
+    acceptance:
+      - "用例：含首行 meta + 1 条 model-snapshot + 1 条完全未知 type 的夹具 ⇒ 前两条被正确识别（切换史可查、meta 不当消息），第三条计入未知数且会话仍正常入库"
+      - "用例：未知计数按 CLI 分列可查，且把同一条未知重复 N 次时计数等于 N（不许去重掩掉）"
+      - "用例：判据不得因未知条目非零而拒绝采集（可见即可，不因此丢会话）"
+      - "`bash scripts/all_gate.sh` → ALL_GATE_OK"
+    evidence:
+      - "登记时未改代码；grep 命中 0 与两个适配器的 `continue` 行号取自本轮只读复算"
+    risk_level: auto
+    owner: engineer
+    status: planned
+    approval: none
+    allowed_paths:
+      - hermes_board/
+      - tests/
+      - "docs/17_openclaw_legion参照系_会话采集面的健壮化_20261106.md"
+      - "docs/04_军团台账.md"
+    depends_on: []
+    priority: 74
+
+  - id: FC-55
+    objective: token/成本口径二选一并钉死：要么把 openclaw 转录里的 `usage.cacheRead/cacheWrite/totalTokens/cost` 入库并落到 `model_usage`，要么删掉这张建了但**零写入**的哑表——不许「建了不写」
+    inputs:
+      - "`store.py:373-389,485` 已建 `model_usage`，全仓 grep 无任何 `upsert(...,\"model_usage\")` 写入点；`kpi.py:66-72` 的 model_usage 读数实际是对 `model_calls` 的即时聚合"
+      - "`base.py:202-227 extract_usage` 只取 `input/output`；`hermes.py:110,142` 与 `opencode.py:177` 有 cost 落库，`segments.py:197-198,285-286` 有 cache_read/write 但无 cost；openclaw 不设 `doc.tokens`"
+      - "参照格式字段名：`usage{input,output,cacheRead,cacheWrite,totalTokens,cost{input,output,cacheRead,cacheWrite,total}}`，其所在目录 21 个会话实测聚合 643 条 usage、totalTokens 合计 1.33 亿（逐条记账真实存在）"
+    constraints:
+      - "本卡必须在「补齐」与「删表」之间给出一个裁定并落到判据，二者都不做即判未过；不许保留哑工件"
+      - "成本字段只入库数值与币种字段结构，**不**把任何 provider 凭据或 baseUrl 写入库或文档"
+      - "若选补齐：KPI 与 `docs/16` 的工时/token 口径要分清（token 不是钱，钱不是失败率），失败率分母不因本卡变化"
+      - "表列变更须与 `SCHEMA_COLUMNS` 逐表一致用例同批更新（`tests/test_store_schema.py` 口径）"
+    acceptance:
+      - "用例：夹具转录的 cache/cost 字段（若选补齐）在 `model_usage` 可查且等于源逐条求和；若选删表，则 `test_store_schema` 断言该表不存在且无任何引用残留"
+      - "用例：totalTokens 与 input+output+cache 的关系给出确定口径并可复算（不许两处各算一套）"
+      - "用例：缺 usage 字段的转录不产生半成品行（缺就是缺，不许填 0 冒充记账完整）"
+      - "`bash scripts/all_gate.sh` → ALL_GATE_OK"
+    evidence:
+      - "登记时未改代码；哑表判定取自本轮 grep（零写入点）与 `store.py` DDL 行号"
+    risk_level: auto
+    owner: engineer
+    status: planned
+    approval: none
+    allowed_paths:
+      - hermes_board/
+      - tests/
+      - "docs/17_openclaw_legion参照系_会话采集面的健壮化_20261106.md"
+      - "docs/04_军团台账.md"
+    depends_on: []
+    priority: 72
+
+  - id: FC-56
+    objective: 截断/轮转的幽灵行收口：整文件重采时旧派生行必须可清理或可标注，使「同一会话被截断后重采」不会把已消失的事件继续留在失败分母里
+    inputs:
+      - "`sources.py` 指纹=大小+mtime+头 4KB（+sqlite 的 WAL 信号，`wal_signal`），`store.py:637-649` 按 `source_ref`+fingerprint 判增 ⇒ 是**整文件重采**而非偏移续传"
+      - "`ingest.py:125-148`：默认 `replace=False` 时旧派生行不清除（清理路径只有 `--replace` 与 `store.prune_session`，`store.py:620`）"
+      - "参照形态：openclaw 会话文件被 reset/delete 改名并继续写、`<sid>.jsonl.lock` 与 `.tmp` 表示写入进行中；轮转与截断是该类目录的日常事件"
+    constraints:
+      - "清理必须显式且可审计：默认路径的处置（保留并标注 / 剪掉并计数）要写死一种并有用例，另一种留给 `--replace`，不许两种都做而不分情形"
+      - "不得为了让幽灵行消失而放宽 `MISSING_ATTRIBUTION` 口径或改 `TERMINAL_STATUSES`（FC-31 裁定 B）"
+      - "剪枝与保留都必须可从库里复算到源文件当前内容（可核对依据，非 agent 代填）"
+      - "对正在写入的会话（存在同名 `.lock`）不得做剪枝——竞态下会把还在长的历史当幽灵删掉"
+    acceptance:
+      - "用例：夹具先采 6 行、再把源截断到 3 行重采 ⇒ 库里事件/轮次/错误计数与截断后的源一致，且剪除数可查"
+      - "用例：存在 `.lock` 时截断重采判「不动并留痕」（不许删）"
+      - "用例：`--replace` 路径行为不变（既有 `test_board.py` 的 ghost 行用例仍绿）"
+      - "`bash scripts/all_gate.sh` → ALL_GATE_OK"
+    evidence:
+      - "登记时未改代码；指纹与 replace 分支的行号取自本轮只读复算（`docs/17` §2 表末行）"
+    risk_level: auto
+    owner: engineer
+    status: planned
+    approval: none
+    allowed_paths:
+      - hermes_board/
+      - tests/
+      - "docs/17_openclaw_legion参照系_会话采集面的健壮化_20261106.md"
+      - "docs/04_军团台账.md"
+    depends_on: []
+    priority: 80
+
+  - id: FC-57
+    objective: 把排队与饥饿变成可计算量：`queued_at` 补齐单源（不只 plan 适配器）、排队时长 = started−queued 进 KPI、按优先级分档最长等待、每 assignee 并发上限指标（吸收 openclaw-legion 的 `max_wait`/`queue_length`/`avg_completion_time`/`max_tasks_per_agent`/`estimated_hours` 契约字段）
+    inputs:
+      - "`states.py:295-303 stalled_queue()` 已列 `status='queued'` 按 `queued_at ASC`（用例 `test_board_anomalies.py:82`、`test_derive_states.py:439`），但 `queued_at` 只由 `adapters/plan.py:141` 写，turn 派生任务恒为 `None`（`derive.py:476`）⇒ 排队时长算不出来"
+      - "`store.py:88-138` 的 tasks 无 priority 列 ⇒ 「按优先级分档最长等待」现在无处落地；并发上限只在调度侧 flock 约定（`agentops_hub/loop.py:251`、`docs/09`），非看板计算项"
+      - "现网旁证：hub 面 status_reason 有 16 条「所属会话已终态，排队超 7 天无进展，改判 abandoned」（`states.py:167-197`）⇒ 饥饿确实在发生，只是每次都要等 7 天才被动改判"
+      - "参照字段：`task-assignment.md:51-54` 每 agent 上限与过载阈值、`:171-183` 分档 max_wait/timeout、`:42-45` 队列反馈指标、`:97` estimated_hours"
+    constraints:
+      - "priority 入 tasks 表属 schema 变更，须与 `SCHEMA_COLUMNS` 一致用例同批，且历史行不得被填假值（缺就是缺）"
+      - "本卡只把等待与并发**量**做出来，不实现抢占：参照格式里的 `preempt` 属调度策略裁定，登记为待人类档"
+      - "每 assignee 并发上限只做指标与告警读数，不改 flock 约定本身（改约定属 `docs/09` 暂缓的并发改造裁量）"
+      - "指标不得依赖网络或他仓存在；看板侧取数保持 `mode=ro`"
+    acceptance:
+      - "用例：turn 派生任务的 `queued_at` 有单源来源（或由 plan 补写），使排队时长对两类任务都可算，缺来源时判红而非算成 0"
+      - "用例：给定夹具队列，分档最长等待与每 assignee 在飞数各自独立断言（不许一条大用例糊在一起）"
+      - "用例：饥饿读数与 FC-48 的「重派未改参」并列输出，二者不互相抵充"
+      - "`python3 scripts/kanban_failure_audit.py` 新增该组列且既有列读数不变"
+      - "`bash scripts/all_gate.sh` → ALL_GATE_OK"
+    evidence:
+      - "登记时未改代码；16 条 abandoned 与 stalled_queue 的行号、`derive.py:476` 的 None 取值均由本轮只读复算"
+    risk_level: confirm
+    owner: engineer
+    status: planned
+    approval: none
+    allowed_paths:
+      - hermes_board/
+      - tests/
+      - scripts/kanban_failure_audit.py
+      - "docs/17_openclaw_legion参照系_会话采集面的健壮化_20261106.md"
+      - "docs/16_任务失败率分析_六条降失败率杠杆_20261106.md"
+      - "docs/04_军团台账.md"
+    depends_on: []
+    priority: 66
+
+  - id: FC-58
+    objective: 单写入者与不可变 ID 做成判据——同一 task 的状态只能由一个写入面推进、同一任务在两处记录不一致时判红（openclaw-legion 死于人工手改 status 造成 `queue/task-*.json` 与 `queue/high/` 两份矛盾记录）
+    inputs:
+      - "现成本仓缺口证据：主键幂等只有 `store.py:558-611` 的 `INSERT OR REPLACE`（用例 `test_store_schema.py:60`、`test_board.py:580`），跨进程单写靠 flock + FC-11 规程（`agentops_hub/loop.py:251`、`test_tick_single_dispatcher.py`）；`scripts/legion_check.py:26 cross_check` 只比对 backlog 路径，**不校验同一任务状态一致性** ⇒ 「同一 task_id 只允许一个写入者推进状态」的用例**不存在**"
+      - "参照事故形状：`queue/task-2026022709*.json` 的 `status: in_progress` + 人工加的 `updated_at`/`reason`，与 `queue/high/` 同 id 副本的 `pending` 并存；`task-queue.sh:98` 的 sed 只匹配 pending，因此 in_progress 那份永远无法被代码推进"
+      - "本仓同族在册教训：`HC-09`/`HC-10` 双真源、`HC-30` 框架侧改了而执行点没变"
+    constraints:
+      - "判据只做「发现不一致并判红」，不做自动仲裁改写：两处不一致时自动挑一处覆盖另一处，等于把人工手改变成程序手改"
+      - "ID 不可变：task id 一经分配不得被复用或改名（含 archived/replace 路径）"
+      - "不引入新的第三方依赖来做锁；不改 systemd/timer（人类档）"
+      - "与 FC-07.1/.2/.3 的卡库迁 v2 不冲突：判据写在迁移前后都成立的那一层"
+    acceptance:
+      - "用例：同一 task id 两个写入面给出不同 status ⇒ 对账判红，失败信息指出两侧各是谁"
+      - "用例：id 被复用（同 id 不同 objective 或不同 created 序）判红"
+      - "牙齿用例：把不一致的两条改成一致后判绿，且**不许**通过让其中一侧无条件覆盖另一侧来实现（HC-22 同族：空心断言比没断言更坏）"
+      - "`bash scripts/all_gate.sh` → ALL_GATE_OK"
+    evidence:
+      - "登记时未改代码；本卡的两条「不存在」结论（无状态一致性对账、无单写入者用例）由本轮逐文件 grep+用例名核对得出"
+    risk_level: auto
+    owner: engineer
+    status: planned
+    approval: none
+    allowed_paths:
+      - agentops/
+      - agentops_hub/
+      - scripts/
+      - tests/
+      - "docs/17_openclaw_legion参照系_会话采集面的健壮化_20261106.md"
+      - "docs/04_军团台账.md"
+    depends_on: []
+    priority: 78
+

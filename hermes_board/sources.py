@@ -25,6 +25,29 @@ DAY = 86400
 ARCHIVED_MARKERS = (".jsonl.deleted.", ".jsonl.reset.", ".deleted.", ".reset.",
                     ".bak", ".archive", ".jsonl.archived.")
 
+# 控制文件不是转录。openclaw-legion 的会话目录里实测有 `<sid>.jsonl.lock`（内含残留
+# pid）与 `<sid>.jsonl.tmp`，而 openclaw 源的 glob 是 `*/sessions/*.jsonl*`——`*` 收尾
+# 会把它们一起收进来，解析器逐行读不到 JSON 就静默跳过，于是产出一条**空事件幻影会话**
+# 进 sessions 表（判据见 tests/test_sources_control_files.py）。
+CONTROL_SUFFIXES = (".lock", ".pid", ".tmp", ".swp")
+
+
+def is_control_file(path: Path) -> bool:
+    return path.suffix.lower() in CONTROL_SUFFIXES
+
+
+def transcript_key(path: Path) -> str:
+    """会话文件的事务标识：文件名里 `.jsonl` 之前的那一段（无则空串）。
+
+    同一次会话的多个快照会共享这个 id。本机实测：`~/.openclaw/agents/main/sessions/`
+    里 `<sid>.jsonl.reset.2026-03-23T21-11-58` 与 `…T21-14-30` 两份**逐字节相同**
+    （2,723 行 / 5,303,762B），而 session_key 取的是文件名（含改名后缀），两份因此各
+    自入库 ⇒ 同一份历史被算成两次会话（轮次、工具调用、错误都翻倍进分母）。
+    """
+    name = path.name
+    cut = name.find(".jsonl")
+    return name[:cut] if cut > 0 else ""
+
 # kind: jsonl | json | sqlite；shape: 交给 adapters 里的哪个解析器；
 # group（可省）: 同一套 CLI 的多个 store 用它归组，按 CLI 名筛选时一并命中。
 SOURCES: dict[str, dict] = {
@@ -176,12 +199,14 @@ def _iter_source_files(cli: str, spec: dict) -> list[Path]:
         if allow_names:
             for name in allow_names:
                 candidate = root / name
-                if candidate.is_file():
+                if candidate.is_file() and not is_control_file(candidate):
                     out.append(candidate)
             continue
         try:
             for candidate in root.glob(spec["glob"]):
                 if not candidate.is_file():
+                    continue
+                if is_control_file(candidate):
                     continue
                 if not safe_under(candidate, root):
                     continue
@@ -238,8 +263,35 @@ def discover(clis: list[str] | None = None, since_days: int = 0,
             sf.fingerprint = fingerprint_file(path, st.st_size, stamp, extra)
             rows.append(sf)
         rows.sort(key=lambda r: r.mtime, reverse=True)
-        found.extend(rows[:max_files])
+        found.extend(_fold_duplicate_snapshots(rows)[:max_files])
     return found
+
+
+def _fold_duplicate_snapshots(rows: list[SourceFile]) -> list[SourceFile]:
+    """同一会话 id 且字节数相同的多个快照只采最新一份，其余折叠并在留下的那条上留痕。
+
+    rows 已按 mtime 倒序，所以第一个见到的就是最新那份。字节数相同才折叠：大小不同的
+    两份是同一会话的不同时期（reset 前的快照更短），丢掉旧的等于丢历史。
+    """
+    kept: list[SourceFile] = []
+    slots: dict[tuple[str, int], SourceFile] = {}
+    counts: dict[tuple[str, int], int] = {}
+    for row in rows:
+        key = transcript_key(row.path)
+        slot = (key, row.size) if key and row.kind == "jsonl" else None
+        if slot is None:
+            kept.append(row)
+            continue
+        if slot in slots:
+            counts[slot] += 1
+            continue
+        slots[slot] = row
+        counts[slot] = 1
+        kept.append(row)
+    for slot, row in slots.items():
+        if counts[slot] > 1:
+            row.warnings.append(f"duplicate_snapshot={counts[slot]}")
+    return kept
 
 
 def budget_of(files: list[SourceFile]) -> dict:
