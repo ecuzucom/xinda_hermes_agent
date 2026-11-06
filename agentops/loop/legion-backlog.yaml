@@ -1168,10 +1168,14 @@ tasks:
     evidence:
       - "登记时的三条读数即本卡判据的 RED 形态（同日复算命令已在 inputs 逐条给出）：无 env 时两棵树各自回推出 `<ws>/hermes-agent` 与 `<ws>/agentops_hub`；本仓三条战线 `enabled: false`，部署面 `agent_tools`/`inspect_robot_ws` 两条 `enabled: true`；systemd 两个 unit 都靠 `Environment=AGENTOPS_HUB` 钉死，只有人工通道暴露在 CWD 缺省下"
       - "登记时未动代码：本仓工作树 clean（P1 四批提交后），部署面 `agentops_hub/util.py` 处 ` M` 未提交态 ⇒ 本卡只登记判据与形状，实施须在 `FC-37` 定下基线 SHA 之后进行，避免拿工作树当对账对象"
+      - "2026-11-06 收口（落地 SHA `9df79f6`）：三条读数如实分开——**源码面** 无 env 时 `python3 -c \"import agentops_hub.util as u;print(u.hub_root())\"` → 本仓根（`<ws>/hermes-agent`）；**部署面** 同命令在 `<ws>/agentops_hub` → 该根，且 `agentops-loop.service:6` 的 `Environment=AGENTOPS_HUB` 与 `:7` 的 `ExecStart` 都指向它 ⇒ 自动化侧本来就一致，缺的是人工侧；**安装面** 今天不存在（`/tmp` 下 `import agentops_hub` → `ModuleNotFoundError`，`pip show agentops-hub` 空）⇒ 「三读数一致」这条在 pip 分发未落地前只能是两读数 + 一个空面，不据此宣称已收口第 2 条的全部含义"
+      - "闸的覆盖面按形状收窄（不是遗漏）：只卡 `plan --set` 与 `loop` 执行轮两处写入口，`--check/--next/--list` 三条只读入口一律放行；判据用例 `tests/test_hub_root.py` 6 passed，含「拒绝时台账字节不变」「拒绝时不建 state 目录」「钉住后确实放行」三条反面/牙齿"
+      - "FC-39 未同时落地的原因（避免读成顺手做完）：其 source↔deploy 那一点的判据内容是 `FC-37` 的裁决产物，而部署面今天仍是 8 个 ` M` + 5 个 `??`、无可引用 SHA；提前写等于替 `FC-37` 先判「谁对」。source↔install 那一点可在 `FC-37` 前独立成用例，留给 `FC-39` 实施"
+      - "本轮未动 `systemd/*.service` 的 `Environment`（不属本仓、属人类档），也未改 `projects.yaml` 的任何 `enabled` 值"
     risk_level: confirm
     owner: engineer
-    status: planned
-    approval: none
+    status: done
+    approval: "2026-11-06 总方案 v3 批准 P2（含 FC-37/38/39 三卡的口径）；本卡只卡本仓写入口，未碰 systemd unit"
     allowed_paths:
       - agentops_hub/util.py
       - agentops_hub/config.py
