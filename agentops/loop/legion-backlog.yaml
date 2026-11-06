@@ -1456,3 +1456,170 @@ tasks:
     depends_on: []
     priority: 85
 
+  - id: FC-47
+    objective: 让「一张卡要跑多久」这件事有来源——卡的预期墙钟必须落进成功 attempt 的历史分布带内，超带即先拆卡再派；同时补上卡片契约里缺失的运行预算字段（两处方言都没有）
+    inputs:
+      - "2026-11-06 复算（`python3 scripts/kanban_failure_audit.py`）：attempt 失败率 87.1%（81/93），成功桶墙钟 p50=211s／p90=4894s，timeout 桶 p50=1817s；76 条被杀 attempt 的心跳全部新鲜（最大滞后 91s），`overrun_suspects=0`"
+      - "`agentops/schemas/backlog.json` 与 `schemas/backlog.json` 的 tasks.items.properties 均无运行预算字段（v1 十二必填、v2 十三必填，实测字段清单可由 schema 复算）；现网 `task_runs.max_runtime_seconds` 有 21 条为 NULL，其中 9 条已进终态"
+      - "同批预算取值离散且无出处：300/600/720/900/1200/1500/1800/2400/2700/3600/5400/7200，无一处由观测推导"
+      - "`docs/16_任务失败率分析_六条降失败率杠杆_20261106.md` §2 与 §4 的 L1/L2"
+    constraints:
+      - "不得以提高预算为达成手段：判据必须是「预期墙钟落进成功带」，抬上限而失败率不变即视为本卡未过（`docs/16` §5 第 2 条）"
+      - "不改 `hermes_board/errors.TERMINAL_STATUSES`、不改失败率分母口径（FC-31 裁定 B 仍生效）"
+      - "新增预算字段必须是**可选**且带类型与上限校验，不得把历史值硬编码成缺省；缺省推导须写成可复算函数并由用例钉住"
+      - "拆分建议只许给「这张卡应当拆成几张、各自预期墙钟」的判据，不许由 agent 替人类裁定业务范围"
+      - "不动 `hermes_dispatch/*`、`hermes_board/kanban.py`、`hermes_board/web.py`、`scripts/verify_card_execution.py`、`pyproject.toml`（2026-11-06 他人在制品）"
+    acceptance:
+      - "一条用例：给定历史 p50/p90 的夹具，预期墙钟超带的卡派单前判「须先拆分」并指出超出的倍数；带内卡判绿"
+      - "一条用例：`max_runtime_seconds` 为 NULL 的卡在预算校验处判红（现网 9 条终态无预算的形态必须可见，不许静默放行）"
+      - "两条方言各自的 schema 用例：预算字段类型/上限越界判红、不填判绿（v1 与 v2 各一条，不许共用一条大用例）"
+      - "落地后同命令复算 `python3 scripts/kanban_failure_audit.py`：失败率与「失败工时/成功工时」比同向改善；只有失败率降而工时比不变则判为未过"
+      - "`bash scripts/all_gate.sh` → ALL_GATE_OK"
+    evidence:
+      - "登记时未改任何代码；全部读数取自 2026-11-06 的 `scripts/kanban_failure_audit.py` 输出与两方言 schema 的字段清单复算"
+      - "方向性证据（可反驳本卡的反面）：每条 timeout 的 elapsed 恒为其自身预算的 1.01 倍（超出 12–22s），说明截断点即预算点而非任务真实耗时点"
+    risk_level: confirm
+    owner: architect
+    status: planned
+    approval: none
+    allowed_paths:
+      - agentops/schemas/
+      - schemas/
+      - agentops/
+      - tests/
+      - scripts/kanban_failure_audit.py
+      - README.md
+      - "docs/16_任务失败率分析_六条降失败率杠杆_20261106.md"
+      - "docs/04_军团台账.md"
+    depends_on: []
+    priority: 80
+
+  - id: FC-48
+    objective: 重派必须改参数——同一张卡以同一预算重派时调度器不再自动重开，除非预算/卡体/前置三者之一确有变化；把「同参重派只会复制失败」变成机断
+    inputs:
+      - "`python3 scripts/kanban_failure_audit.py` → `retry_without_change=25`（inspect-robot-ws 16、xinda-zy 5、yiye-main 4）；单卡最多 4 次全坏：`t_c66b61b7` crashed→crashed→timed_out→timed_out"
+      - "v2 方言已有 `retry_count` 字段，v1 方言没有；两方言都没有「上次为何失败」进入重派决策的位置"
+      - "`docs/16_任务失败率分析_六条降失败率杠杆_20261106.md` §4 L3"
+    constraints:
+      - "判据落在调度侧的**是否重开**，不落在「换个预算再赌一次」：只改预算不改卡体的重派必须仍可被判红"
+      - "不得为了让 25 这条数变 0 而停止重试或把失败卡直接归档（那是在改分母，FC-31 裁定 B 禁止）"
+      - "不动并发 agent 持有的 `hermes_dispatch/*`；若判据必须落在该模块，本卡只登记依赖并在 `docs/16` §5 追加在册说明，不代写"
+      - "被抑制的重派必须留可核对依据（写了什么变化、或为什么没变化），不许静默不派"
+    acceptance:
+      - "两条用例同文件成对：同参重开判红、确有变化重开判绿"
+      - "一条用例：抑制重开时留下的依据字段非空且能指出变化的那一项（缺失即判红，对应 MISSING_ATTRIBUTION 同族口径）"
+      - "`python3 scripts/kanban_failure_audit.py` 的 `retry_without_change` 在落地后按同一夹具可复算为 0，现网读数如实保留在证据里"
+      - "`bash scripts/all_gate.sh` → ALL_GATE_OK"
+    evidence:
+      - "登记时未改代码；25 张全失败重派卡由审计脚本按 task_id 聚合复算得出，属**下界**（改过预算但同样失败的卡不计入，`docs/16` §6 第 5 条）"
+    risk_level: auto
+    owner: engineer
+    status: planned
+    approval: none
+    allowed_paths:
+      - agentops/
+      - schemas/
+      - tests/
+      - scripts/kanban_failure_audit.py
+      - "docs/04_军团台账.md"
+      - "docs/16_任务失败率分析_六条降失败率杠杆_20261106.md"
+    depends_on:
+      - FC-47
+    priority: 76
+
+  - id: FC-49
+    objective: 补齐失败归因面——`blocked` 必带 `block_kind`、终态失败必带可核对依据、「无依据」单独计数并可读出比例，使失败率永远带着「其中多少条说不清依据」一起读
+    inputs:
+      - "`python3 scripts/kanban_failure_audit.py` → `blocked_without_kind=34`（inspect-robot-ws 16、xinda-zy 15、yiye-main 3）"
+      - "hub 面 `state/board.db`：14 天内 `error_type` 为空的失败 359 条（全为 interrupted）；终态失败里 status_reason 与 error_type 双空 536 条"
+      - "`interrupted` 已归因的头部原因是「本轮没有任何终态信号」176 条——这一类是**采集面没读到终态**，不是任务坏，与 96 条「120 分钟无新事件且探针未报存活」性质不同，现在同一桶里不可区分"
+      - "`hermes_board/errors.py` 的 MISSING_ATTRIBUTION / UNATTRIBUTED_WHERE（FC-31 裁定 B 已定口径：尺子不动，缺依据显式标记）"
+    constraints:
+      - "严禁由 agent 代填一句看起来合理的 status_reason 来消灭计数：补依据只能靠重采（`--replace`）或换存储，缺标记必须如实留在读数里"
+      - "不改 TERMINAL_STATUSES；不改失败率分母；「无依据」计数与失败计数并列而非相减"
+      - "「本轮没有任何终态信号」与「无新事件且探针未报存活」必须分成两个可分别计数的依据值（一个指向采集面、一个指向任务本身），不得都写成 interrupted 的自由文本"
+      - "不读写凭据文件；探针/存活判据只读 `~/.hermes/kanban/boards/*/kanban.db`（`mode=ro`，不留 -wal/-shm）"
+    acceptance:
+      - "用例：`blocked` 行 `block_kind` 为空时写入边界判红，并能在 KPI 里数出现网 34 条这一形态"
+      - "用例：两类 interrupted 依据分别可计数且合计等于该桶总数（不许有第三条静默桶）"
+      - "用例：无依据失败数与失败总数并列输出，比例可读；把依据补上后该数下降而分母不变"
+      - "牙齿用例：若某处用默认文案把 status_reason 填满而来源信号并未读到，判据必须判红（空心化断言同族，HC-22）"
+      - "`bash scripts/all_gate.sh` → ALL_GATE_OK"
+    evidence:
+      - "登记时未改代码；34/359/536/176/96 五个数分别取自审计脚本与 `state/board.db` 的只读分组查询（SQL 见 `docs/16` §3）"
+    risk_level: auto
+    owner: engineer
+    status: planned
+    approval: none
+    allowed_paths:
+      - hermes_board/
+      - agentops/
+      - tests/
+      - scripts/kanban_failure_audit.py
+      - "docs/04_军团台账.md"
+      - "docs/16_任务失败率分析_六条降失败率杠杆_20261106.md"
+    depends_on: []
+    priority: 72
+
+  - id: FC-50
+    objective: 派单前置的路由可达性探针——目标模型通道不通就不派单（并记带 kind 的 blocked），消除「派出去必坏但不消耗预算、因此 attempt 面判据完全看不见」这一类失败
+    inputs:
+      - "hub 面 2026-11-05 `cli='opencode'` 6 条全部失败，`error_detail` 首行含 `provider.no-route` 与 `provider.auth` 两类（被裁通道、已下线的模型 id、本地 ollama 初始化失败三种形态并存）"
+      - "`~/.config/opencode/opencode.json` 现役 provider 为 bailian/deepseek/minimax/ollama，model 与 small_model 均指本地 ollama 档；minimax 下已无历史请求的那个 M2.5 模型 id ⇒ 请求方与被请求方不同源"
+      - "`python3 scripts/config_surface_audit.py --channel … --json` 的五个配置面与 verdict 形态（本机 R11 既有工具）"
+      - "本机红线：deepseek 与 kimi 整族已裁死，`fallback_providers` 为空；恢复任何被裁通道需人类授权 + 单词探针复测（R11/R10）"
+    constraints:
+      - "探针只许读**本机已配置且未被裁**的通道：本地走 ollama 的模型清单接口，云端只做配置一致性判型，不发送提示词、不新增凭据、不改任何路由配置"
+      - "命中被裁通道（kimi/deepseek 族）必须判「不可派」而不是「尝试兜底」；探针不得反向证明被裁通道可用"
+      - "不派单是抑制派发而非改判失败：分母与 TERMINAL_STATUSES 一律不动"
+      - "本地 ollama 不可达时（例如服务未起）须区分「未起」与「模型不存在」两种依据，二者修法不同"
+    acceptance:
+      - "两条用例同文件成对：夹具里目标通道不可达 ⇒ 派单被抑制且 blocked 带 kind；可达 ⇒ 正常派单"
+      - "一条用例：请求被裁通道（kimi/deepseek 族）时判不可派，且断言不产生任何云端请求（可离线复现）"
+      - "一条用例：本地模型「初始化失败」与「服务未响应」得到不同依据值，可分别计数"
+      - "读数：现网 `cli='opencode'` 那 6 条的形态在夹具里可复算为「派单前即被拦下」，落库无新 attempt"
+      - "`bash scripts/all_gate.sh` → ALL_GATE_OK"
+    evidence:
+      - "登记时未改代码也未改配置面；6 条 opencode 失败按日切片确认全部落在 2026-11-05，非历史尾巴（历史 255 条 auth_failed 中 134 条在 2026-03）"
+    risk_level: auto
+    owner: engineer
+    status: planned
+    approval: none
+    allowed_paths:
+      - agentops/
+      - scripts/
+      - tests/
+      - "docs/04_军团台账.md"
+      - "docs/16_任务失败率分析_六条降失败率杠杆_20261106.md"
+    depends_on: []
+    priority: 78
+
+  - id: FC-51
+    objective: 终态只能由回执决定——worker 以 rc=0 干净退出但未调用 kanban_complete/kanban_block/request_review 时不得判成功，把「假完成」从 success 里摘出来（本卡只登记判据与依赖，实现归并发 agent 的执行核对模块）
+    inputs:
+      - "inspect-robot-ws 现网 4 条 `task_runs.error` 首行为同一句「worker exited cleanly (rc=0) without kanban_complete, kanban_block or kanban_request_review」（该桶已映射为 failed，但**同类形态若出现在 task 层就会被读成完成**）"
+      - "`scripts/verify_card_execution.py`、`tests/test_verify_card_execution.py`、`hermes_dispatch/`（cli.py/__init__.py/__main__.py）、`tests/test_hermes_dispatch.py` 当日为未跟踪在制品，`hermes_board/kanban.py` 与 `web.py` 为 ` M`——本卡不写这些路径"
+      - "`docs/14_参照系调研_高star开源项目的规范门禁与前端范式_20261106.md` §2（false-completion 对照）"
+    constraints:
+      - "不改状态机词表、不改 TERMINAL_STATUSES；「无回执」落 interrupted/failed 的既有桶，不新增第七态"
+      - "不实现第二套执行核对：判据与并发 agent 的 `verify_card_execution.py` 合并为一条口径，重复实现即判本卡未过"
+      - "rc=0 不构成完成证据这一点必须由用例证明；反向用例（有回执但 rc 非 0）也要如实报告，不得以退出码覆盖回执"
+    acceptance:
+      - "两条用例同文件成对：rc=0 无回执 ⇒ 不判 success；rc 非 0 但有完成回执 ⇒ 按回执判并在依据里保留退出码"
+      - "一条用例：4 条现网形态在夹具里复算为「无回执终态」且各带依据"
+      - "在册说明：`docs/16` §4 L6 标注实现归属（并发 agent 的执行核对模块），并给出合并后的单一判据名"
+      - "`bash scripts/all_gate.sh` → ALL_GATE_OK"
+    evidence:
+      - "登记时未改代码；4 条读数取自审计脚本对 `task_runs.error` 的分组复算（同文本聚合，未逐条手抄）"
+    risk_level: auto
+    owner: engineer
+    status: planned
+    approval: none
+    allowed_paths:
+      - tests/
+      - scripts/kanban_failure_audit.py
+      - "docs/04_军团台账.md"
+      - "docs/16_任务失败率分析_六条降失败率杠杆_20261106.md"
+    depends_on: []
+    priority: 68
+
