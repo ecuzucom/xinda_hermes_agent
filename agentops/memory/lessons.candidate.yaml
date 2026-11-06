@@ -128,7 +128,7 @@ lessons:
   note: 同日另一件同形事：本机 agent 清单一直读的是 registry.example.yaml 夹具（HC-09 回退），agents=3 不是本机实况；补齐现场 registry.yaml 后复算 agents=6 drift=0
 - id: L-16
   symptom: "五联门禁第 1 联 SECRET_SCAN_FAIL，5 处命中样本均为 sk-dispa…，但本轮没有任何新密钥入库；其余四联（543 passed / AGENT_EVAL_OK / LEGION_OK drift=0 / PREFLIGHT_OK）全绿"
-  root_cause: "「OpenAI 形态 key」判据认 sk- 前缀加长字符段，而 task-dispatch-and-execution-view 这类连字符词天然含该形状（tas|k-dispat|ch）；一个文件名被 4 处引用即成倍命中。命中面全在并发 agent 的未跟踪在制品上，属误判而不是泄漏"
+  root_cause: "「OpenAI 形态 key」判据认 sk- 前缀加长字符段，而本轮那个由两个英文词以连字符拼接的文档名（docs/14-*dispatch*view.md）天然含该形状；一个文件名被 4 处引用即成倍命中。命中面全在并发 agent 的未跟踪在制品上，属误判而不是泄漏"
   fix: "① 门禁先红不要先动：逐联读数 + 定位是哪条规则在哪个文件命中、是否自己的改动，归因完再决定改谁；② 不为凑绿删命中项、缩扫描目标、减门禁步骤，也不去改他人 WIP 的文件名——收紧形状判据已取号 FC-46（真 key 夹具必须仍判红的牙齿用例成对写）；③ 报告里把红的这一联与其他四联如实分开"
   evidence_path: "docs/04_军团台账.md FC-46 行；agentops/loop/legion-backlog.yaml FC-46；本轮完整门禁日志"
   case: "未用例化——待 FC-46 落地后回填用例名"
