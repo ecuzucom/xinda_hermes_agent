@@ -1,4 +1,4 @@
-"""本地只读 Web 看板：http.server + 单文件前端，无任何写操作路由。
+"""本地只读 Web 看板：http.server + 展示层单文件前端（hermes_board/web.py），无任何写操作路由。
 
 安全边界（Task 9 收紧为「真只读」）：
 - 只绑 127.0.0.1；只暴露 GET，POST/PUT/PATCH/DELETE 一律 405；
@@ -23,198 +23,7 @@ from .filters import clean_filters, task_rows
 from .kpi import daily_trend, kpi
 from .report import build_summary
 from .store import DEFAULT_DB, connect_readonly, fetch_all, fetch_one
-
-INDEX_HTML = """<!doctype html>
-<html lang="zh"><head><meta charset="utf-8">
-<title>hermes board · agent CLI 执行看板</title>
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<style>
-:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--fg:#c9d1d9;--dim:#8b949e;
---ok:#3fb950;--bad:#f85149;--warn:#d29922;--acc:#58a6ff}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);
-font:14px/1.5 ui-monospace,Menlo,Consolas,monospace}
-header{padding:14px 20px;border-bottom:1px solid var(--line)}
-h1{font-size:16px;margin:0 0 10px}h1 span{color:var(--acc)}
-main{padding:16px 20px;max-width:1280px;margin:0 auto}
-.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px}
-.card .v{font-size:22px;font-weight:700}.card .l{color:var(--dim);font-size:12px}
-section{margin-top:22px}h2{font-size:14px;color:var(--dim);text-transform:uppercase}
-table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);
-border-radius:8px;overflow:hidden}
-th,td{padding:7px 10px;border-bottom:1px solid var(--line);text-align:left;font-size:13px;
-white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:340px}
-th{color:var(--dim);font-weight:400;background:#1c2129}
-.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}.dim{color:var(--dim)}
-.acc{color:var(--acc)}
-.sbar{display:flex;height:22px;border-radius:6px;overflow:hidden;margin-bottom:8px}
-.sbar span{display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;color:#0d1117}
-.slegend{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px;font-size:12px}
-.slegend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px}
-.filters{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-select,input{background:var(--card);color:var(--fg);border:1px solid var(--line);
-border-radius:6px;padding:4px 8px}
-svg{background:var(--card);border:1px solid var(--line);border-radius:8px}
-.drawer{position:fixed;top:0;right:-620px;width:620px;height:100%;background:var(--card);
-border-left:1px solid var(--line);transition:right .2s;padding:16px;overflow:auto;z-index:9}
-.drawer.open{right:0}.close{float:right;cursor:pointer;color:var(--acc)}
-tr[data-task-id]{cursor:pointer}tr[data-task-id]:hover{background:#1c2129}
-</style></head><body>
-<header>
-<h1><span>hermes</span> board · agent CLI 会话与任务执行看板（只读）</h1>
-<div class="filters">
-<select id="fCli"><option value="">全部 CLI</option></select>
-<select id="fStatus"><option value="">全部状态</option></select>
-<select id="fModel"><option value="">全部模型</option></select>
-<select id="fTool"><option value="">全部工具</option></select>
-<select id="fTaskType"><option value="">全部类型</option></select>
-<select id="fPromptProfile"><option value="">全部 profile</option></select>
-<input id="fProject" placeholder="项目 含…">
-<input id="fSince" placeholder="since 2026-11-01">
-<input id="fUntil" placeholder="until 2026-11-30">
-</div>
-</header>
-<main>
-<div class="cards" id="kpis"></div>
-<section><h2>九态分布</h2><div id="states"></div></section>
-<section><h2>异常模式（七类）</h2><div id="anomalies"></div></section>
-<section><h2>每日趋势</h2><div id="trend"></div></section>
-<section><h2>问题归因（七类）</h2><div id="issues"></div></section>
-<section><h2>经验沉淀</h2><div id="lessons"></div></section>
-<section><h2>会话</h2><div id="sessions"></div></section>
-<section><h2>任务</h2><div id="tasks"></div></section>
-</main>
-<div class="drawer" id="drawer"><span class="close" id="drawerClose">✕ 关闭</span>
-<div id="drawerBody"></div></div>
-<script>
-const $=s=>document.querySelector(s);
-const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-// 九态：颜色 + 中文标签 + 语义样式类（denied=被拒绝，与 errors.TASK_STATUSES 同口径）
-const SC={queued:'#6e7681',running:'#58a6ff',awaiting_human:'#d29922',
- success:'#3fb950',failed:'#f85149',interrupted:'#da3633',timeout:'#b87a16',
- quota_limited:'#8b5cf6',denied:'#f0883e'};
-const SL={queued:'排队中',running:'运行中',awaiting_human:'等待人工',
- success:'成功',failed:'失败',interrupted:'中断',timeout:'超时',
- quota_limited:'配额受限',denied:'被拒绝'};
-const cls={success:'ok',failed:'bad',timeout:'bad',quota_limited:'bad',denied:'bad',
- interrupted:'warn',awaiting_human:'warn',running:'acc',queued:'dim'};
-const ORDER=['queued','running','awaiting_human','success','failed','interrupted',
- 'timeout','quota_limited','denied'];
-async function jget(u){const r=await fetch(u);if(!r.ok)throw 0;return r.json()}
-function qs(){const p=new URLSearchParams();
- for(const [id,k] of [['fCli','cli'],['fStatus','status'],['fModel','model'],
-  ['fTool','tool'],['fTaskType','task_type'],['fPromptProfile','prompt_profile'],
-  ['fProject','project'],['fSince','since'],['fUntil','until']]){
-  const v=$('#'+id).value;if(v)p.set(k,v);}
- return p.toString();}
-function tbl(cols,rows,taskid){
- let h='<table><tr>'+cols.map(c=>'<th>'+esc(c[0])+'</th>').join('')+'</tr>';
- for(const row of rows){h+='<tr'+(taskid?` data-task-id="${esc(row[taskid])}"`:'')+
-  '>'+row.map((v,i)=>{const c=(i===row.length-1&&cls[v])?cls[v]:(cls[v]||'');
-  return '<td class="'+c+'">'+esc(v)+'</td>';}).join('')+'</tr>';}
- return h+'</table>';}
-function trendSvg(t){
- if(!t.length)return '<span class=dim>暂无数据</span>';
- const W=900,H=120,P=6,max=Math.max(...t.map(x=>x.tasks))||1;
- const bw=(W-P*2)/t.length;
- let s='<svg width="100%" viewBox="0 0 '+W+' '+H+'">';
- t.forEach((x,i)=>{const h=(H-30)*x.tasks/max;
-  s+='<rect x='+(P+i*bw)+' y='+(H-20-h)+' width='+(bw-2)+' height='+h+' fill="#58a6ff" opacity=.7/>';
-  const hf=(H-30)*x.fail/max;
-  if(x.fail)s+='<rect x='+(P+i*bw)+' y='+(H-20-hf)+' width='+(bw-2)+' height='+hf+' fill="#f85149"/>';
-  s+='<text x='+(P+i*bw)+' y='+(H-6)+' font-size=9 fill="#8b949e">'+esc(x.d.slice(5))+'</text>';});
- return s+'</svg>';}
-function stateBar(sr){
- const tot=Object.values(sr).reduce((a,b)=>a+b,0)||1;
- let sh='<div class=sbar>'+ORDER.map(s=>{const n=sr[s]||0;
-  return n?`<span style="width:${(100*n/tot).toFixed(1)}%;background:${SC[s]}" title="${SL[s]}: ${n}">${n}</span>`:'';}).join('')+'</div>';
- sh+='<div class=slegend>'+ORDER.map(s=>
-  `<span><i style="background:${SC[s]}"></i>${SL[s]} ${sr[s]||0}</span>`).join('')+'</div>';
- return sh;}
-function anomalyBlock(a){
- const spec=[['recurring_failures','同类复发',['工作项','失败次数','错误类型'],r=>[r.sample||'',r.fails,r.error_types||'']],
-  ['repeat_waste','重复浪费',['CLI','工具','次数','含错误'],r=>[r.cli,r.tool_name,r.times,r.errors]],
-  ['stalled_queue','排队卡口',['CLI','项目','标题'],r=>[r.cli,(r.project||'').split('/').pop(),r.title||r.instruction_head||'']],
-  ['stale_active','陈旧活动',['CLI','状态','最后事件','进程'],r=>[r.cli,SL[r.status]||r.status,r.last_at||'',(r.alive?'存活':'已退')]],
-  ['model_retry','高重试',['CLI','最大重试','带错','错误类型'],r=>[r.cli,r.max_attempt,r.errors,r.error_types||'']],
-  ['nonconvergence','不收敛',['CLI','loop','续跑','归因'],r=>[r.cli,r.loop_count,r.continuation_count,r.error_type||'']],
-  ['slow_outliers','慢离群',['CLI','类型','耗时ms','阈值ms'],r=>[r.cli,r.task_type,r.duration_ms,r.threshold_ms]]];
- let out='';
- for(const [key,label,cols,mk] of spec){const rows=(a[key]||[]).slice(0,6);
-  if(!rows.length)continue;
-  out+='<p style="color:var(--dim);margin:8px 0 4px">'+label+'</p><table><tr>'
-   +cols.map(c=>'<th>'+esc(c)+'</th>').join('')+'</tr>';
-  for(const r of rows){const tid=esc(r.task_id||r.instruction_digest||'');
-   out+='<tr data-task-id="'+tid+'">'+mk(r).map(c=>'<td>'+esc(c)+'</td>').join('')+'</tr>';}
-  out+='</table>';}
- return out||'<span class=dim>未发现异常模式</span>';}
-async function openTask(id){
- if(!id)return;
- try{const d=await jget('/api/task?id='+encodeURIComponent(id));
-  const t=d.task||{};
-  let h='<h3>任务 '+esc(id)+'</h3><pre>'+esc(JSON.stringify({
-    cli:t.cli,status:t.status,error_type:t.error_type,task_type:t.task_type,
-    duration_ms:t.duration_ms,started_at:t.started_at,ended_at:t.ended_at,
-    needs_human:t.needs_human,status_reason:t.status_reason},null,1))+'</pre>';
-  h+='<h4>工具链路</h4>'+tbl(['工具','类别','输入摘要','err','ts'],
-    (d.tool_calls||[]).map(x=>[x.tool_name,x.tool_kind,x.input_head||'',x.is_error?'✗':'',x.ts||'']));
-  h+='<h4>模型调用</h4>'+tbl(['模型','端','attempt','in tok','out tok','错误'],
-    (d.model_calls||[]).map(x=>[x.model,x.endpoint_kind||'',x.attempt||'',x.input_tokens||'',x.output_tokens||'',x.error_type||'']));
-  h+='<h4>事件证据链</h4>'+tbl(['ts','类型','级别','摘要'],
-    (d.events||[]).map(x=>[x.ts||'',x.type||'',x.level||'',x.text||'']));
-  $('#drawerBody').innerHTML=h;$('#drawer').classList.add('open');
- }catch(e){$('#drawerBody').innerHTML='<p class=bad>任务证据加载失败</p>';
-  $('#drawer').classList.add('open');}
-}
-function closeDrawer(){$('#drawer').classList.remove('open')}
-async function refresh(){
- const q=qs();
- const d=await jget('/api/summary?'+q);const k=d.kpi;
- $('#kpis').innerHTML=[
-  ['任务',k.tasks,''],['成功率',(k.success_rate==null?'-':(k.success_rate*100).toFixed(1)+'%'),'ok'],
-  ['失败率',(k.failure_rate==null?'-':(k.failure_rate*100).toFixed(1)+'%'),'bad'],
-  ['活跃',k.active,'warn'],['平均耗时',(k.avg_duration_ms??'-')+'ms',''],
-  ['最长',(k.max_duration_ms??'-')+'ms',''],['问题',(d.issues||[]).length,'bad'],
-  ['经验',(d.lessons||[]).length,'']].map(x=>'<div class=card><div class="v '+x[2]+'">'+
-  x[1]+'</div><div class=l>'+x[0]+'</div></div>').join('');
- const sr=(d.states&&d.states.rollup&&d.states.rollup.by_status)||{};
- $('#states').innerHTML=stateBar(sr);
- $('#anomalies').innerHTML=anomalyBlock(d.anomalies||{});
- $('#trend').innerHTML=trendSvg(d.trend||[]);
- $('#issues').innerHTML=tbl(['类别','优先级','问题','次数','建议'],
-  (d.issues||[]).map(x=>[x.category,x.priority,x.title,x.occurrences,x.suggestion]));
- const lsn=[];const seen=new Set();
- for(const x of [...(d.lessons_recent||[]),...(d.lessons||[])]){const k=x.kind+'|'+x.pattern;if(!seen.has(k)){seen.add(k);lsn.push(x);}}
- $('#lessons').innerHTML=tbl(['类型','模式','CLI','模型','置信'],
-  lsn.map(x=>[x.kind,x.pattern,x.recommended_cli||'',x.recommended_model||'',x.confidence]));
- $('#sessions').innerHTML=tbl(['key','CLI','项目','模型','开始','消息','工具','状态'],
-  (d.sessions_recent||[]).map(x=>[x.session_key.slice(0,28),x.cli,
-   (x.project||'').split('/').pop(),x.model||'',x.started_at,x.message_count,x.tool_call_count,x.status||'']));
- const ts=await jget('/api/tasks?limit=80&'+q);
- $('#tasks').innerHTML='<table><tr><th>会话</th><th>CLI</th><th>#</th><th>指令</th>'
-  +'<th>状态</th><th>失败原因</th><th>耗时ms</th></tr>'+ts.map(x=>
-   '<tr data-task-id="'+esc(x.task_id)+'"><td>'+esc((x.session_key||'').slice(0,24))
-   +'</td><td>'+esc(x.cli)+'</td><td>'+esc(x.seq)+'</td><td>'+esc(x.instruction_head)
-   +'</td><td class="'+(cls[x.status]||'')+'">'+esc(x.status)+'</td><td>'+esc(x.error_type||'')
-   +'</td><td>'+esc(x.duration_ms??'')+'</td></tr>').join('')+'</table>';
-}
-async function loadFilters(){
- const f=await jget('/api/filters');
- const fill=(id,vals)=>{const sel=$('#'+id);const keep=sel.value;
-  sel.innerHTML='<option value="">'+sel.options[0].textContent+'</option>'+
-   vals.map(v=>'<option>'+esc(v)+'</option>').join('');sel.value=keep;};
- fill('fCli',f.cli||[]);fill('fStatus',(f.status||[]).map(s=>s));
- fill('fModel',f.model||[]);fill('fTool',f.tool||[]);
- fill('fTaskType',f.task_type||[]);fill('fPromptProfile',f.prompt_profile||[]);
-}
-document.addEventListener('click',e=>{const tr=e.target.closest('tr[data-task-id]');
- if(tr)openTask(tr.getAttribute('data-task-id'));});
-$('#drawerClose').addEventListener('click',closeDrawer);
-['fCli','fStatus','fModel','fTool','fTaskType','fPromptProfile','fSince','fUntil']
- .forEach(id=>$('#'+id).addEventListener('change',refresh));
-let pt;$('#fProject').addEventListener('input',()=>{clearTimeout(pt);pt=setTimeout(refresh,300)});
-loadFilters();refresh();setInterval(refresh,30000);
-</script></body></html>"""
+from .web import INDEX_HTML, LABELS as WEB_LABELS
 
 
 def _json(obj) -> bytes:
@@ -233,6 +42,12 @@ def _available(conn, sql: str, params=()) -> list[str]:
 
 def make_handler(db_path: Path):
     class Handler(BaseHTTPRequestHandler):
+        # HTTP/1.1 + keep-alive：默认 HTTP/1.0 每条响应都断一次连接，看板首屏要
+        # 连发 filters/summary/tasks 四个请求，复用连接明显更省往返。每条响应都带
+        # Content-Length，所以复用是安全的；只读语义与此无关——仍然是只 GET、
+        # 写方法 405、每请求 mode=ro 开库。
+        protocol_version = "HTTP/1.1"
+
         def log_message(self, fmt, *args):  # 安静模式
             pass
 
@@ -253,7 +68,12 @@ def make_handler(db_path: Path):
                 return None
 
         def _reject_write(self):
-            # 只读观察层：任何写方法一律 405，不提供「执行/修改/删除」入口
+            # 只读观察层：任何写方法一律 405，不提供「执行/修改/删除」入口。
+            # keep-alive 下必须先把请求体吞掉再回话：残留字节会被同一条连接的
+            # 下一个请求当成请求行，表现为「界面刷新一次正常、第二次随机挂住」。
+            length = int(self.headers.get("Content-Length") or 0)
+            if length:
+                self.rfile.read(length)
             self._send(405, _json({"error": "method not allowed"}), "application/json")
 
         do_POST = do_PUT = do_PATCH = do_DELETE = lambda self: self._reject_write()  # noqa: E731
@@ -290,6 +110,14 @@ def make_handler(db_path: Path):
                                                  "SELECT DISTINCT prompt_profile FROM tasks WHERE prompt_profile<>''"),
                     "project": _available(conn,
                                           "SELECT DISTINCT project FROM tasks WHERE project<>''"),
+                    # 展示标签随可选项一起下发：中文名只有 errors.py 一份真源。前端硬编码
+                    # 第二份映射，就会让 CLI 与 Web 对同一个 error_type 说两种话（HC-02 同族）。
+                    "labels": {
+                        "status": dict(errors.STATUS_LABEL),
+                        "kind": dict(errors.KIND_LABEL),
+                        "kind_category": dict(errors.KIND_CATEGORY),
+                        **WEB_LABELS,
+                    },
                 }), "application/json")
                 return
             if path == "/api/summary":

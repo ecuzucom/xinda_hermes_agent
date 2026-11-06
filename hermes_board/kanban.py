@@ -118,13 +118,54 @@ def _block_reason(trail: dict) -> str:
     return ""
 
 
-def _card(row: dict, trail: dict, now: int, stall_minutes: int) -> dict:
+def _attempt_starts(conn: sqlite3.Connection) -> dict:
+    """task_id → **本次尝试（attempt）**的启动时刻。
+
+    口径与运行时 `enforce_max_runtime` 一致：那边写的是
+    `COALESCE(r.started_at, t.started_at)`，注释原话「`tasks.started_at` records the
+    FIRST start, so retries must be measured from the active task_runs row」。
+    观察面若不按 attempt 算，就会把刚被 kill 重开、其实还在预算内的健康卡报成超预算
+    （FC-36：现网实测总龄 6,618s／预算 3,600s，attempt 只有 2,979s）。
+
+    以下三种情形一律返回「读不到这条」，由 `_card` 回退首启时钟——与运行时同形，
+    绝不因为读不到就判健康：没有 `current_run_id`、`task_runs` 缺行、
+    该表不存在（老库或别的看板库形状；整张快照不许因此变成 error）。
+    """
+    try:
+        rows = _rows(conn,
+                     "SELECT t.id AS task_id, r.started_at AS attempt_started_at "
+                     "FROM tasks t LEFT JOIN task_runs r ON r.id = t.current_run_id")
+    except sqlite3.Error:
+        return {}
+    out: dict[str, int] = {}
+    for r in rows:
+        ts = _ts(r.get("attempt_started_at"))
+        if ts is not None and r.get("task_id") is not None:
+            out[str(r["task_id"])] = ts
+    return out
+
+
+def _card(row: dict, trail: dict, now: int, stall_minutes: int,
+          attempt_started: int | None = None) -> dict:
+    """把一行 tasks 渲染成观察卡。
+
+    三个「已跑」字段是两张时钟，别混：
+    - `attempt_elapsed_seconds`：本次尝试至今，取自 `task_runs`（读不到则回退首启），
+      **`overrun` 只认这条**，因为预算就是按 attempt 计的；
+    - `total_elapsed_seconds` / `elapsed_seconds`：首次启动至今。`elapsed_seconds`
+      是 FC-35 先落地的字段名，语义保持首启时钟不改（改了等于悄悄换掉监听指纹的口径），
+      要判断「这张卡总共存在多久」读它，要判断「会不会被 kill」读 attempt。
+    """
     started = _ts(row.get("started_at"))
     beat = _ts(row.get("last_heartbeat_at"))
     limit_s = _ts(row.get("max_runtime_seconds"))
     status = row["status"]
-    elapsed = (now - started) if (started and status == "running") else None
-    beat_age = (now - beat) if (beat and status == "running") else None
+    running = status == "running"
+    # COALESCE(task_runs.started_at, tasks.started_at) 同形
+    active = attempt_started or started
+    attempt_elapsed = (now - active) if (active and running) else None
+    total_elapsed = (now - started) if (started and running) else None
+    beat_age = (now - beat) if (beat and running) else None
     return {
         "id": row["id"],
         "title": (row.get("title") or "")[:120],
@@ -133,14 +174,23 @@ def _card(row: dict, trail: dict, now: int, stall_minutes: int) -> dict:
         "created_by": row.get("created_by") or "",
         "created_at": _ts(row.get("created_at")),
         "started_at": started,
+        "attempt_started_at": attempt_started,
         "completed_at": _ts(row.get("completed_at")),
-        "elapsed_seconds": elapsed,
+        "elapsed_seconds": total_elapsed,
+        "total_elapsed_seconds": total_elapsed,
+        "attempt_elapsed_seconds": attempt_elapsed,
+        # 时钟来源如实交出：读数的人要能分辨「在预算内」是真健康还是回退兜底
+        "attempt_clock": ("task_runs" if attempt_started else
+                          ("first_start" if started else "missing")),
         "heartbeat_at": beat,
         "heartbeat_age_seconds": beat_age,
         "max_runtime_seconds": limit_s,
-        # 停滞判据两条独立：心跳没来 / 已跑超自己的预算
+        # 停滞判据两条独立：心跳没来 / 本次尝试已跑超自己的预算
         "stalled": bool(beat_age is not None and beat_age > stall_minutes * 60),
-        "overrun": bool(elapsed is not None and limit_s and elapsed > limit_s),
+        "overrun": bool(attempt_elapsed is not None and limit_s
+                        and attempt_elapsed > limit_s),
+        # 跑着却两张时钟都读不到 ⇒ 无法判断是否会被 kill，不许显示成健康
+        "unmeasured": bool(running and attempt_elapsed is None),
         "consecutive_failures": row.get("consecutive_failures") or 0,
         "block_kind": row.get("block_kind") or "",
         "block_reason": _block_reason(trail) if status == "blocked" else "",
@@ -184,14 +234,17 @@ def board_snapshot(board: dict, now: int | None = None,
     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     try:
         out["status_counts"] = _status_counts(conn)
+        attempts = _attempt_starts(conn)
         cutoff = int(now - hours * 3600) if hours > 0 else 0
         cards = []
         for row in _rows(conn, "SELECT * FROM tasks ORDER BY created_at"):
             if cutoff and (_ts(row.get("created_at")) or 0) < cutoff:
                 continue
-            cards.append(_card(row, _event_trail(conn, row["id"]), now, stall_minutes))
+            cards.append(_card(row, _event_trail(conn, row["id"]), now, stall_minutes,
+                               attempt_started=attempts.get(str(row["id"]))))
         parents, link_evidence = _creator_map(conn)
         slim_keys = ("id", "title", "assignee", "status", "elapsed_seconds",
+                     "attempt_elapsed_seconds", "total_elapsed_seconds",
                      "max_runtime_seconds",
                      "heartbeat_age_seconds", "stalled", "overrun", "block_reason",
                      "last_event")
@@ -223,7 +276,8 @@ def board_snapshot(board: dict, now: int | None = None,
         out["queued"] = [c for c in cards if c["status"] in ("ready", "todo")]
         out["terminal_recent"] = [c for c in cards
                                   if c["status"] in ("done", "archived")][-10:]
-        out["stalled"] = [c for c in cards if c["stalled"] or c["overrun"]]
+        out["stalled"] = [c for c in cards
+                          if c["stalled"] or c["overrun"] or c["unmeasured"]]
         out["dispatches"] = dispatches
         out["link_evidence"] = link_evidence
     except sqlite3.Error as exc:
@@ -247,12 +301,22 @@ def _line(c: dict) -> str:
     extra = ""
     if c["status"] == "running":
         parts = []
-        if c["elapsed_seconds"] is not None:
+        # 与预算并排的那个数必须是 attempt 时钟：运行时 enforce_max_runtime 就是拿它
+        # 比 limit 的，报总龄会让人以为一张还有余量的卡在超时
+        run_s = c.get("attempt_elapsed_seconds")
+        if run_s is None:
+            run_s = c.get("elapsed_seconds")
+        if run_s is not None:
             # 把预算一起写出来：只报「已跑 2013s」看不出还剩多少，监听的人
             # 就没法在超预算被 kill 之前决定要不要扩预算或收手
             limit = c.get("max_runtime_seconds")
-            parts.append(f"run={c['elapsed_seconds']}s"
-                         + (f"/{limit}s" if limit else ""))
+            parts.append(f"run={run_s}s" + (f"/{limit}s" if limit else ""))
+            total = c.get("total_elapsed_seconds")
+            if total is not None and run_s is not None and total > run_s:
+                # 总龄另起一栏：重试过的卡「存在多久」和「本次跑了多久」差好几个量级
+                parts.append(f"总龄={total}s")
+        elif c.get("unmeasured"):
+            parts.append("⚠时钟不可读")
         if c["heartbeat_age_seconds"] is not None:
             parts.append(f"心跳={c['heartbeat_age_seconds']}s前")
         if c["stalled"]:
