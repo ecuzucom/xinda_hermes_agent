@@ -168,8 +168,10 @@ def check_hermes(facts):
     cron = facts.get("cron_text") or ""
     if "agent_loop_tick.py" not in cron:
         errors.append("crontab 没有 agent_loop_tick.py 定时派单")
-    elif "# INSP agent-loop-tick" not in cron:
-        warnings.append("tick 定时任务缺标记注释 # INSP agent-loop-tick")
+    elif "# INSP agent-loop-tick" not in cron and "# LEGION-TICK" not in cron:
+        # 两个 marker 任一在场即算「这条 tick 有人认领」：军团 script 档用
+        # '# LEGION-TICK <slug>'，且同一战线只准一行（两个安装器各自幂等会装出双 tick）。
+        warnings.append("tick 定时任务缺标记注释（# INSP agent-loop-tick 或 # LEGION-TICK）")
     if "heartbeat" in cron or "task-queue.json" in cron:
         warnings.append("crontab 仍有旧 heartbeat/队列派单，可能与 tick 重复")
     return errors, warnings

@@ -181,13 +181,37 @@ CURRENT="$(mktemp "${TMPDIR:-/tmp}/crontab.current.XXXXXX")"
 NEW="$(mktemp "${TMPDIR:-/tmp}/crontab.new.XXXXXX")"
 trap 'rm -f "$CURRENT" "$NEW"' EXIT
 crontab -l 2>/dev/null > "$CURRENT" || true
-grep -v -F "$MARKER" "$CURRENT" > "$NEW" || true
+# 拆的是「同一 project-root 的全部 tick 行」，不是只拆自己 marker 的那条：
+# 本机有两个各自幂等的安装器（本脚本的 '# LEGION-TICK <slug>' 与
+# inspect_robot_ws/host/install_agent_loop_tick.sh 的 '# INSP agent-loop-tick'），
+# 互不知情 → 同一战线能装出两条 */30，两条共用同一把 flock（锁路径取自 --project-root），
+# 结果后装的那条每轮吃 LOCKED，且对 --rollback 不可见。
+python3 - "$CURRENT" "$MARKER" "$PROJECT_ROOT" > "$NEW" <<'PY'
+import sys
+
+src, marker, root = sys.argv[1], sys.argv[2], sys.argv[3].rstrip("/")
+kept, dropped = [], []
+with open(src, encoding="utf-8") as fh:
+    for raw in fh.read().splitlines():
+        if marker in raw or (
+            "# INSP agent-loop-tick" in raw
+            and ("--project-root %s " % root) in (raw + " ")
+        ):
+            dropped.append(raw)
+            continue
+        kept.append(raw)
+print("\n".join(kept))
+if dropped:
+    print("STRIPPED_LEGACY_TICK lines=%d" % len(dropped), file=sys.stderr)
+PY
 printf '%s\n' "$LINE" >> "$NEW"
 
 BAK="$CRON_BAK_DIR/crontab.$SLUG.$(date +%Y%m%d_%H%M%S)"
 cp -p "$CURRENT" "$BAK" && chmod 600 "$BAK" || fail "crontab 备份失败" 1
 crontab "$NEW" || fail "crontab 安装失败" 1
 crontab -l | grep -Fq "$MARKER" || fail "回读 crontab 未见 marker" 1
+dupes="$(crontab -l | grep -cF -- "--project-root $PROJECT_ROOT")"
+[ "$dupes" = 1 ] || fail "同一战线仍有 $dupes 条 tick 行（单派发者要求恰好 1 条）" 1
 echo "CRONTAB_BACKUP $BAK"
 
 # 4) 复算：装好的那一行现在能不能真跑通（此时 hermes 作业已不在，不会双档）
