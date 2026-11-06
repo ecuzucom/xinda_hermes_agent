@@ -134,6 +134,11 @@ gate/fileops_gate.sh yaml <file...>
   停用一律注释 + `*.bak-<日期>`，权限复核 600。
 - 复测口径：各 CLI `login status` 无 config warning；全部配置面 `safe_load_all` 通过且
   废弃模型引用为 0；路由用例断言绿。
+- **以上四条的机判形态**：`python3 scripts/config_surface_audit.py --channel <名字>`（`FC-28`）。
+  它按本节的五面输出**路径/行号/变量名**（值一律 `<redacted>`，渲染后再过一次自门禁，命中即退出 4），
+  并且只在「同段 `models.mode` + 安装目录内置 provider 表」两级证据齐时才判悬空——缺任一级只报
+  `unknown`（这条口径来自把 `mode=merge` 读成白名单、误判 `minimax-cn/*` 悬空的反例，见 `12` §10 补正）。
+  默认范围是已知配置面子目录清单，不做整片 home 递归；`--disable` 只打印建议动作、不写文件。
 - 不要为"恢复云端档"把块粘回去：按 R10，人类授权 + 探针复测通过后才重新登记。
 - **事故**：删了一个配置文件里的 key，另一处的 `fallback` 仍在调用失效凭据，每轮静默重试到超时。
 

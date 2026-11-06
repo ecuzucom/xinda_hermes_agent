@@ -882,8 +882,8 @@ tasks:
       - "试跑被拦的如实记录：本会话执行 `check-attribution --label` 时被权限判定按「改动共享资源 + 不在点名范围」拦下——人类那句「同意 分母裁定」批的是裁定，不是这次生产库写入，拦得对。一致性快照已备好，点名后一条命令即可：`state/board.db.pre-rulingb-fc31`（sqlite3 backup API 生成，199,651,328 字节）"
     risk_level: confirm
     owner: architect
-    status: planned
-    approval: pending_human
+    status: done
+    approval: "2026-11-05 19:5x 人类原话「同意 分母裁定」→ 按 B 案落地（保留计入 + 机判强制可核对依据）；未点名授权改 TERMINAL_STATUSES，故 A 案不执行"
     allowed_paths:
       - hermes_board/
       - tests/
