@@ -1116,3 +1116,98 @@ tasks:
     depends_on:
       - FC-35
     priority: 60
+
+  - id: FC-37
+    objective: 把「双枢纽」（本仓源码面 与 部署面 `<ws>/agentops_hub`）的模块面差异做成**逐文件可审计的三态裁决**，并把对账基线从「工作树」纠正为「commit SHA」——否则上行=搬运另一份工作区的未提交在制品
+    inputs:
+      - "2026-11-06 12:5x 复算 `diff -rq agentops_hub <ws>/agentops_hub/agentops_hub -x __pycache__`：5 个模块只在部署面存在（evidence/heartbeat/kpi/promote/roles），9 个同名文件不同；模块数 14 对 19。逐文件 `diff | grep -c \"^[<>]\"` 读数：config 3、extract 19、lessons 30、runs 37、util 225、plan 130、executor 255、loop 421、selfupdate 616"
+      - "方向不是单边领先：`git -C <ws>/agentops_hub log -1 --format=%ci` → 2026-11-02 01:19:25，而本仓 `git log -1 --format=%ci -- agentops_hub/loop.py` → 2026-11-05 10:52:46（executor 11-04 12:18:50、selfupdate 11-03 23:42:03）⇒ 部署面的提交更早、本仓同名文件更新，两边都不能整目录覆盖对方"
+      - "决定性约束（本卡形状由此而来）：`git -C <ws>/agentops_hub status --porcelain -- agentops_hub/` 显示那 8 个「不同」文件全是 ` M`、5 个「多出来」的模块全是 `??`，整仓 34 项脏 ⇒ 部署面的「20 模块运行时」目前**不是一个可复现的工件**，把它上行进一个准备 push 的仓会直接撞 `docs/11` §7 的逐文件来源确认与本机红线（他人 WIP 不许动、不许代提交）"
+      - "执行体确认：`~/.config/systemd/user/agentops-loop.service:7` 的 `ExecStart=<ws>/agentops_hub/bin/loop-runner`（两侧 `bin/` 都有 init-project-repo/install-timers/loop-runner/selfupdate-runner，本仓另多一个 `oagent` 垫片）"
+    constraints:
+      - "对账对象只能是 `<部署面SHA>:agentops_hub/<module>`（`git show`），不许拿工作树当基线；若部署面相关改动至今未提交，本卡置 `blocked` 并出一条等待回执，不得代另一份工作区提交"
+      - "逐 hunk 三态裁决（合并 / 仅部署面 / 仅本仓）写进 evidence，禁止整目录 `cp -r`；每条「仅部署面」的理由必须指回具体行为差异，不接受「live 那份更新」这种无主语理由"
+      - "不得为凑 `diff -rq` 为空而放宽本仓任何判据（`schemas/`、guard 档位、human 阈值、`all_gate.sh` 步骤数）——`FC-07` 的裁定规则同此适用"
+      - "5 个部署面专有模块上行前必须先过 `scripts/check_privacy.py` 与 `scripts/secret_scan.py`：它们极可能带本机绝对路径与战线真名（`B1-3` 的 54/206 文件同族），值不进对话"
+      - "Non-Goals：不在本卡改 systemd unit、不启动 timer、不把 `enabled` 置 true（那属 `FC-11`/`FC-09` 与人类提交）"
+    acceptance:
+      - "`diff -rq` 的每条剩余差异都在卡 evidence 里有逐条裁决行（三态之一 + 一句机制级理由），且裁决后可复算：`git show <SHA>:agentops_hub/x.py` 能取到被引用内容"
+      - "`python3 -m pytest tests/test_hub_convergence.py -q`（`FC-39`）绿；`bash scripts/all_gate.sh` → ALL_GATE_OK；`docs/04` 镜像行同步（`HC-22` 口径）"
+    evidence:
+      - "登记时（2026-11-06 12:5x）全程只读，两仓代码一字未动；部署面 timer 已在本轮 P0 停用（`systemctl --user is-active agentops-loop.timer agentops-selfupdate.timer` → inactive/inactive，未 disable，保留 `Persistent=true` 补跑信号），因此比对不存在「边写边比」的漂移窗口"
+      - "号按 `HC-32` 的教训当场复算：`grep -oE '^  - id: FC-[0-9]+' agentops/loop/legion-backlog.yaml | grep -oE '[0-9]+' | sort -n | tail -1` → `36`，故取 37/38/39"
+    risk_level: confirm
+    owner: architect
+    status: planned
+    approval: none
+    allowed_paths:
+      - agentops_hub/
+      - tests/
+      - docs/04_军团台账.md
+    depends_on: []
+    priority: 78
+
+  - id: FC-38
+    objective: hub 根解析只有一个真源。现状是 env / `bin/loop-runner` / `util.hub_root()` 三面对账，而**人工路径全靠 CWD 决定**：同一条 `python3 -m agentops_hub.loop --check` 站在两个目录里读写的是两个不同的控制面（三个战线 disabled 对 两个战线 enabled）
+    inputs:
+      - "两侧 `hub_root()` 同码（env `AGENTOPS_HUB` 优先，否则 `dirname(__file__)/..`：本仓 `agentops_hub/util.py:17-21`、部署面 `:45-49`）⇒ 代码不是问题，缺省值才是问题"
+      - "无 env 实测：在 `<ws>/hermes-agent` 里 `python3 -c \"import sys;sys.path.insert(0,'.');import agentops_hub.util as u;print(u.hub_root())\"` → `<ws>/hermes-agent`；换到 `<ws>/agentops_hub` 跑同命令 → `<ws>/agentops_hub`"
+      - "后果（同日复算）：本仓 `projects.yaml` 第 9/20/30 行 `enabled: false`（三条战线全关）；部署面 `projects.yaml` 第 15 行 `agent_tools` 与第 45 行 `inspect_robot_ws` 是 `enabled: true` ⇒ 两条命令的派发面与 backlog 真源互不相同且都不报错"
+      - "自动化侧已钉死：`agentops-loop.service:6` 与 `agentops-selfupdate.service:6` 均有 `Environment=AGENTOPS_HUB=<ws>/agentops_hub`，`bin/loop-runner` 又自行 `export AGENTOPS_HUB=\"$HUB\"`（由脚本目录回推）⇒ 只有人工会话暴露在 CWD 缺省下"
+      - "为什么是硬前置而不是优化：`FC-07.1/.2/.3` 的台账迁 v2 要写 `projects/<id>/backlog.yaml`，站错目录就把卡写进一个不参与派发的哑仓，而 `plan.load()` 只会「成功」，不会给出任何报警"
+    constraints:
+      - "单一真源=显式：解析出的 hub 根必须与本轮要动的 `projects.yaml` 在同一棵树；解析不到或不一致 ⇒ 失败关闭并打印两侧根路径 + `AGENTOPS_HUB` 是否设置，不得静默回退 CWD"
+      - "不改 systemd unit 的 `Environment`（`~/.config/systemd` 不属本仓，属人类档）；本卡只在本仓侧提供「根不对就拒绝写」的闸"
+      - "判据必须能在裸 shell 复现（`env -i PATH=/usr/bin:/bin HOME=$HOME`），因为事故形状正是人工会话缺 env"
+      - "不新增第三个环境变量名、不把 `hub_root()` 改成配置项——那会把三面对账变成四面对账"
+      - "Non-Goals：不动 `projects.yaml` 的 `enabled` 值，不改注册表结构"
+    acceptance:
+      - "新增用例：无 `AGENTOPS_HUB` 且回推根与 registry 不在同一棵树 ⇒ 写入口拒绝、退出非 0；有 env 且一致 ⇒ 通过（复算 `python3 -m pytest tests/ -q -k hub_root`）"
+      - "`python3 -c \"import agentops_hub.util as u;print(u.hub_root())\"` 的读数 == 运行中 loop 的仓根 == systemd `ExecStart` 指向的根，三个读数一并贴进 evidence（`FC-39` 的安装面/部署面两点即由此而来）"
+      - "`bash scripts/all_gate.sh` → ALL_GATE_OK"
+    evidence:
+      - "登记时的三条读数即本卡判据的 RED 形态（同日复算命令已在 inputs 逐条给出）：无 env 时两棵树各自回推出 `<ws>/hermes-agent` 与 `<ws>/agentops_hub`；本仓三条战线 `enabled: false`，部署面 `agent_tools`/`inspect_robot_ws` 两条 `enabled: true`；systemd 两个 unit 都靠 `Environment=AGENTOPS_HUB` 钉死，只有人工通道暴露在 CWD 缺省下"
+      - "登记时未动代码：本仓工作树 clean（P1 四批提交后），部署面 `agentops_hub/util.py` 处 ` M` 未提交态 ⇒ 本卡只登记判据与形状，实施须在 `FC-37` 定下基线 SHA 之后进行，避免拿工作树当对账对象"
+    risk_level: confirm
+    owner: engineer
+    status: planned
+    approval: none
+    allowed_paths:
+      - agentops_hub/util.py
+      - agentops_hub/config.py
+      - tests/
+      - docs/04_军团台账.md
+    depends_on: []
+    priority: 82
+
+  - id: FC-39
+    objective: 把「发布面必须做得到运行面正在做的事」变成门禁里常驻的三点对账用例（源码面 / 安装面 / 部署面），漂移即红——一次性裁决（`FC-37`）没有常驻判据就一定会再长回来
+    inputs:
+      - "三点当前分叉：README 承诺的五联门禁跑的是**源码面**代码；`agentops-loop.service:7` 的 `ExecStart` 指向**部署面** `<ws>/agentops_hub`；而 `pyproject.toml` 的 `[tool.setuptools.packages.find] include` 只含 `agentops_hub*` 与 `hermes_board*`（不含 `agentops`/`oagent`）＝**安装面**装出来跑不了 README 的命令（`docs/11` §4.2 已列为真阻塞）"
+      - "本仓 grep 部署面路径 = 0 命中 ⇒ 两仓今天没有任何同步机制，漂移不可见（这正是 `HC-30` 的形状：框架侧改了、执行点一个字节没变，而副本显示 ` M` 被误读成他人在写）"
+      - "同族判据已有先例可抄：`tests/test_clone_bootstrap.py::test_ledger_doc_mirrors_every_card_in_machine_truth` + `test_ledger_mirror_assertion_is_not_hollowed_out`（镜像对账 + 空心自检两条成对出现），`tests/test_tick_single_dispatcher.py` 的牙齿检查是同法"
+    constraints:
+      - "可离线复算：对账所需路径由环境变量注入（沿用既有 `WS_ROOT` 约定，另加 `DEPLOY_HUB`），缺失时用例**跳过并打印原因**，不得伪装成通过；判据文件里不得出现本机绝对路径（`check_privacy.py` 的 `workspace-abs-path`/`local-home-path` 会红）"
+      - "三点对账各自独立成用例，失败信息必须指出是哪两点分叉、分叉在哪个模块，便于逐条分卡；不许写成一条「整体一致性」大用例"
+      - "不得依赖网络、不得要求另一仓存在才能在干净克隆里通过（走跳过分支），否则 `docs/11` §5 步骤 3 的干净克隆验证必然假红"
+      - "必须配牙齿用例：故意制造一个模块差异 ⇒ 判据变红（`HC-22` 反例同族要求，空心断言比没断言更坏）"
+      - "Non-Goals：不在本卡决定「源码发行还是 pip 发行」（那是 `docs/11` §4.2 的 confirm 裁定），只把口径变成可观测"
+    acceptance:
+      - "`python3 -m pytest tests/test_hub_convergence.py -q` 全绿，含源码↔部署、源码↔安装、以及两条牙齿用例"
+      - "`bash scripts/all_gate.sh` → ALL_GATE_OK（该文件随 `tests/` 全量收集进第 2 联，复算 `python3 -m pytest tests/ -q --collect-only tests/test_hub_convergence.py | tail -1`）"
+      - "README 的「门禁跑的是哪份代码」处加一句指向本用例；`docs/11` §4.2 的 include 缺口若本卡不修则在 `docs/12` 保留在册说明，不许口头宣称已修"
+    evidence:
+      - "登记时未写任何代码；三点对账的三条读数取自本轮 P0/P1 的实测输出（timer 状态、`diff -rq` 清单、`projects.yaml` enabled 行号、systemd 两行）"
+    risk_level: confirm
+    owner: engineer
+    status: planned
+    approval: none
+    allowed_paths:
+      - tests/
+      - README.md
+      - docs/04_军团台账.md
+      - "docs/12_四战线勘察增量_Phase3_20261105.md"
+    depends_on:
+      - FC-37
+      - FC-38
+    priority: 70
