@@ -18,6 +18,7 @@
 | [0005](0005-doc-layering-single-source-for-rules.md) | 文档分规范层/记录层，R1~R11 收口为单一真源 | Accepted | 2026-11-04 |
 | [0006](0006-doc-facts-in-gate.md) | 文档事实对账做成 pytest 用例进 all_gate，不写"请手动跑" | Accepted | 2026-11-04 |
 | [0007](0007-runtime-state-example-fallback.md) | 运行现场不入库，加载器统一回退同目录模板 | Accepted | 2026-11-04 |
+| [0008](0008-dialect-migration-to-hub.md) | 卡库方言迁 v2：换台账，不放宽中枢契约 | Accepted | 2026-11-06 |
 
 ## 什么该写成 ADR
 

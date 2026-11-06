@@ -184,12 +184,13 @@ tasks:
       - "adr/ 新增一条方言裁定，写明取舍与迁移步骤；裁定后 python3 -m agentops_hub.loop --check 对三条战线 backlog 不再出现 ('scope' was unexpected)"
       - "报错归因已先行落地（agentops_hub/plan.py::_dialect_hint），本卡只裁契约，不再动提示口径"
     evidence:
-      - "NOT_RUN（等人类裁定；开工后填 ADR 文件路径与上述命令的原样输出）"
+      - "NOT_RUN（迁移步骤 FC-07.1/.2/.3 未开工；开工后填 `python3 -m agentops_hub.loop --check` 的原样输出）"
       - "2026-11-05 本机复跑仍是 0/3：`python3 -m agentops_hub.loop --check` → `CHECK_FAILED projects=3`，inspect-robot-ws / xinda-zy / yiye-main 三行全为同一句 `Additional properties are not allowed ('scope' was unexpected)`——自 2026-11-04 登记以来无任何进展，且它门控着整条中枢自驱动链"
+      - "裁定已落地 2026-11-06：`docs/adr/0008-dialect-migration-to-hub.md`（Accepted）写明路线「台账迁 v2」+ 四个迁移步骤 + 三条不放宽的红线 + 三个被否决方案及其代价；本卡首个 acceptance 的 ADR 半边已满足，`--check` 半边要等三份台账迁完"
     risk_level: human
     owner: architect
     status: backlog
-    approval: "待人类裁定（2026-11-04 登记，无 signoff 不得开工）"
+    approval: "人类裁定 signoff 2026-11-06（用户在本轮授权「台账迁 v2」，并明确不得放宽 schemas/backlog.json、guard 档位、human 阈值）；裁定文本见 docs/adr/0008-dialect-migration-to-hub.md，后续迁移步骤沿用该 signoff，不再逐卡重问"
     allowed_paths:
       - schemas/
       - agentops/schemas/
