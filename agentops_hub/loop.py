@@ -239,6 +239,14 @@ def main(argv=None):
     if not args.project and not args.all:
         parser.error("需要 --project 或 --all（体检用 --check）")
 
+    # 执行轮会建 order、改卡状态、写 state/last_*.json ⇒ 与 plan --set 同规矩：
+    # 根没被 AGENTOPS_HUB 显式钉住就不开工（`FC-38`，形状见 docs/12 §12.3）。
+    try:
+        util.require_explicit_hub("loop 执行轮（建单/改状态/写 state）")
+    except util.HubRootUnpinned as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 4
+
     os.makedirs(util.STATE, exist_ok=True)
     lock_path = os.path.join(util.STATE, "loop.lock")
     with open(lock_path, "w") as lock:

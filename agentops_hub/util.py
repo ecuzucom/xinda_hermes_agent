@@ -21,6 +21,37 @@ def hub_root() -> str:
     return os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 
 
+def hub_source() -> str:
+    """根是被**显式钉住**的（env）还是**猜出来的**（本文件位置）——写入口只认前者。
+
+    空串按「没钉」处理：`AGENTOPS_HUB=` 在 shell 里太容易打出来，把它当显式指定
+    等于给假显式留后门。
+    """
+    return "env" if os.environ.get("AGENTOPS_HUB") else "derived"
+
+
+class HubRootUnpinned(RuntimeError):
+    """hub 根只能由本文件位置回推 ⇒ 换一个检出就换一个控制面，此时拒绝写。"""
+
+
+def require_explicit_hub(action: str) -> str:
+    """写路径的前置：根必须显式。返回根，否则抛并说明本来会落到哪。
+
+    为什么必须有这件闸（2026-11-06 实测，见 `docs/12` §12.3）：两份中枢的
+    `hub_root()` 是同一段码，但各自回推出**自己**的根，而两个根的 `projects.yaml`
+    一边三条战线 `enabled: false`、一边两条 `enabled: true`。同一条
+    `python3 -m agentops_hub.loop …` 因此静默落到不同控制面，而 `plan.load()`
+    只会「成功」——站错目录写台账不报错，只在事后发现卡进了一个不参与派发的哑仓。
+    """
+    root = hub_root()
+    if hub_source() == "env":
+        return root
+    raise HubRootUnpinned(
+        f"HUB_ROOT_UNPINNED: {action} 需要显式的 hub 根；当前 AGENTOPS_HUB 未设置，"
+        f"只能由本文件位置回推出 {root}（换目录=换控制面）。"
+        f"确认要写这棵树请先 export AGENTOPS_HUB={root} 再重跑。")
+
+
 HUB = hub_root()
 STATE = os.path.join(HUB, "state")
 

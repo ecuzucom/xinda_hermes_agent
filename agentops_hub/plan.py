@@ -330,6 +330,11 @@ def main(argv=None):
               else "BACKLOG_EMPTY")
         return 0
     if args.set:
+        try:
+            util.require_explicit_hub("plan --set（写台账状态）")
+        except util.HubRootUnpinned as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 4
         tid, status = args.set.split(":", 1)
         old, new = set_status(args.file, tid, status, args.note)
         print(f"STATUS {tid}: {old} -> {new}")
