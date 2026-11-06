@@ -115,3 +115,24 @@ lessons:
   status: active
   note: FC-28 已取号入库（legion-backlog.yaml + docs/04 同批，status planned、工具未落地）；此前压着
     未登的原因是当日这两份文件被在飞的 FC-24 占用，单写者规矩下不替他人提交半成品
+- id: L-15
+  symptom: "yiye 战线三张前端执行卡（YY-05 / YY-07 / YY-18）的锚点是 useRenderLayout.tsx、vben Dialog 遮罩 prop、vite extensions，但 2026-11-06 只读复算：该文件名在工作树内 grep 命中 0，唯一 UI 应用是 Element Plus + Vue3 + SCSS 的 admin 单应用（主题在 src/styles/var.css，仍留 #001529 一类硬编码）——照字面执行会去改一个本机不存在的文件"
+  root_cause: "卡面锚点来自上游脚手架（vue-vben-admin）的文档与别处会话转录，写卡时没有对「要改的文件是否真的存在」做当场取证；这与 HC-02（沿用别轮数字）/ HC-21（跨源错配当成 P0）同族，只是这次错配的不是计数而是路径"
+  fix: "① 卡面 inputs / allowed_paths 指向的路径在登记前必须当场复算命中数，读数写进 evidence（复算命令随卡给出）；② 机判化已取号 FC-44：引用不存在路径 ⇒ plan --check 判红，配牙齿用例；③ 处置姿势是把卡重锚到实底（Element Plus 包裹层单点改造），而不是把卡改掉或批量置 blocked 凑绿"
+  evidence_path: "docs/14_参照系调研_高star开源项目的规范门禁与前端范式_20261106.md §5；agentops/loop/legion-backlog.yaml FC-44；docs/04_军团台账.md FC-44 行"
+  case: "未用例化——待 FC-44 落地后回填用例名"
+  commit: pending
+  expires_at: '2027-04-30'
+  scope: evidence_hygiene
+  status: active
+  note: 同日另一件同形事：本机 agent 清单一直读的是 registry.example.yaml 夹具（HC-09 回退），agents=3 不是本机实况；补齐现场 registry.yaml 后复算 agents=6 drift=0
+- id: L-16
+  symptom: "五联门禁第 1 联 SECRET_SCAN_FAIL，5 处命中样本均为 sk-dispa…，但本轮没有任何新密钥入库；其余四联（543 passed / AGENT_EVAL_OK / LEGION_OK drift=0 / PREFLIGHT_OK）全绿"
+  root_cause: "「OpenAI 形态 key」判据认 sk- 前缀加长字符段，而 task-dispatch-and-execution-view 这类连字符词天然含该形状（tas|k-dispat|ch）；一个文件名被 4 处引用即成倍命中。命中面全在并发 agent 的未跟踪在制品上，属误判而不是泄漏"
+  fix: "① 门禁先红不要先动：逐联读数 + 定位是哪条规则在哪个文件命中、是否自己的改动，归因完再决定改谁；② 不为凑绿删命中项、缩扫描目标、减门禁步骤，也不去改他人 WIP 的文件名——收紧形状判据已取号 FC-46（真 key 夹具必须仍判红的牙齿用例成对写）；③ 报告里把红的这一联与其他四联如实分开"
+  evidence_path: "docs/04_军团台账.md FC-46 行；agentops/loop/legion-backlog.yaml FC-46；本轮完整门禁日志"
+  case: "未用例化——待 FC-46 落地后回填用例名"
+  commit: pending
+  expires_at: '2027-04-30'
+  scope: gate_attribution
+  status: active

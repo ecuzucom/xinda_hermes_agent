@@ -19,7 +19,7 @@
 # 人读视图: docs/04_军团台账.md（改卡先改本文件，再同步视图）
 # ------------------------------------------------------------
 version: "1.0"
-updated: "2026-11-05"
+updated: "2026-11-06"
 scope: legion-framework-cards
 
 tasks:
@@ -1216,3 +1216,242 @@ tasks:
       - FC-37
       - FC-38
     priority: 70
+
+  # ---- 2026-11-06 参照系调研落地批次（来源见 docs/14，读数取自本轮 P0/P1）----
+  - id: FC-40
+    objective: 把 Spec 做成版本控制内的可执行工件——每张三件套（spec / plan / verification）落仓内文件，仓库级 constitution 红线注入每张卡的 constraints，acceptance 改 EARS 句式使评审能逐条字面判定，而不是靠会话记忆
+    inputs:
+      - "docs/02-card-schema.md §1 必填 12 字段口径"
+      - "docs/03-gate-rules.md R1~R11 原文（规则真源唯一，新规则只能加在这一页）"
+      - "docs/14_参照系调研_高star开源项目的规范门禁与前端范式_20261106.md §1（spec-kit constitution / Kiro EARS / spec↔code converge）"
+      - "agentops/loop/legion-backlog.yaml（现网卡面，抽样比对句式改造成本）"
+    constraints:
+      - "不改 12 必填字段集合与状态机（backlog→planned→in_progress→review→done），也不在 v1 台账里新增字段——字段面属 v2 迁移档，见 FC-07 与 docs/adr/0008"
+      - "EARS 只作 acceptance 的写法约定与门禁判据，不得为它放宽 schemas/backlog.json 或 agentops/schemas/backlog.json 的 required 集"
+      - "constitution 文件里不得出现本机绝对路径、可寻址主机信息与战线真名以外的业务模块名（check_privacy.py 的 workspace-abs-path / local-home-path 会红）"
+      - "不得以「补文档卡」的名义动 guard 档位、risk_level 阈值或 all_gate.sh 步骤数"
+      - "spec↔code 收敛触发的建卡只进 backlog 态，不许由脚本直接置 planned 或跳过评审"
+    acceptance:
+      - "python3 -m agentops.loop.plan --file agentops/loop/legion-backlog.yaml --check 通过（复算原样贴输出）"
+      - "一条新用例断言「review 态卡的 acceptance 每条须以 WHEN / THE SYSTEM SHALL 起头」，并配牙齿用例：写成陈述句的 acceptance 必须判红"
+      - "bash scripts/all_gate.sh → ALL_GATE_OK（本轮 P0 基线为 537 passed，新增用例后条数须当场复算而不是沿用）"
+      - "examples/ 下有一条战线实跑三件套的样例，README 指向它"
+    evidence:
+      - "本轮 P0 实测：ALL_GATE_OK / 537 passed / LEGION_OK divisions=3 drift=0（复算 bash scripts/all_gate.sh）"
+      - "docs/14 §1 的机制对照表（spec-kit ~14 万星、Kiro EARS、converge 回路）"
+    risk_level: confirm
+    owner: architect
+    status: planned
+    approval: none
+    allowed_paths:
+      - docs/
+      - schemas/
+      - agentops/loop/
+      - tests/
+      - examples/
+      - README.md
+      - "docs/04_军团台账.md"
+    depends_on: []
+    priority: 80
+
+  - id: FC-41
+    objective: 立「新鲜证据门禁」——卡进 review 前 evidence 必须是当场新跑的命令与输出摘要，机判拒收沿用上一轮读数或自称完成；执行侧失败只许结构化返回 diff，不许以提高权限重试
+    inputs:
+      - "agentops_hub/executor.py（闭环运行器，review 前置检查落点）"
+      - "agentops_hub/runs.py（runs 台账时间戳，判定所需唯一真值）"
+      - "gate/（派单/合入门禁脚本侧实现）"
+      - "docs/14_参照系调研_高star开源项目的规范门禁与前端范式_20261106.md §2（Verification Gate 五步 + 四联 fail-fast + 无特权升级重试）"
+    constraints:
+      - "复用现有 evidence 字段，不新增第三个证据字段，也不改 schema required 集"
+      - "判定只能由 runs 台账与命令时间戳离线复算，不得依赖网络或外部服务"
+      - "缺证据的卡失败关闭为 blocked 或退回 in_progress，绝不允许置 done"
+      - "不得为让存量卡过闸而回填 evidence 或放宽 human 阈值"
+      - "Non-Goals：不在本卡引入对抗性双盲判卷模型（那是 confirm 档裁定，先要 GPU 预算）"
+    acceptance:
+      - "python3 -m pytest tests/test_fresh_evidence_gate.py -q 全绿，含两条牙齿用例：陈旧 evidence 判红、空 evidence 判红"
+      - "python3 -m pytest tests/test_fresh_evidence_gate.py -q --collect-only | tail -1 的条数写进 docs/04 本卡行，不复用旧条数"
+      - "bash scripts/all_gate.sh → ALL_GATE_OK"
+      - "docs/03-gate-rules.md 新增一条 R 编号规则原文（真源在这一页，其他文档只引用）"
+    evidence:
+      - "登记时未写代码；门禁落点取自本轮对 executor.py / runs.py 的行级定位"
+      - "docs/14 §2 列举的 false-completion 防御机制出处"
+    risk_level: confirm
+    owner: engineer
+    status: planned
+    approval: none
+    allowed_paths:
+      - agentops_hub/
+      - gate/
+      - tests/
+      - "docs/03-gate-rules.md"
+      - "docs/04_军团台账.md"
+    depends_on: []
+    priority: 75
+
+  - id: FC-42
+    objective: 把限界上下文地图变成 allowed_paths 的派生源与架构适应度函数——跨上下文写入自动越界，forbidden_deps 由各语言 linter 在 tick 门禁执行，先写 RED 覆盖存量腐化再修到「只减不增」
+    inputs:
+      - "registry.legion.yaml（三分队 gate 命令与 source_of_truth 真值表）"
+      - "policies/xinda-zy.yaml 与 policies/yiye-main.yaml（战线策略面路径模式）"
+      - "xinda 战线 DDD_BLUEPRINT 限界上下文地图（路径见 registry.legion.yaml 该 division 的 source_of_truth）"
+      - "docs/14_参照系调研_高star开源项目的规范门禁与前端范式_20261106.md §4（ArchUnit fitness、import-linter、dependency-cruiser）"
+    constraints:
+      - "框架仓不代跑下游构建：跨上下文判据写在各战线 gate 命令里执行，本仓只落判据口径与用例"
+      - "forbidden_deps 只许收紧不许放宽；存量违规以冻结基线方式「只减不增」，不得一次性判绿"
+      - "不改 XD-02 已登记的 6 条 ArchUnit 硬规则口径，只做门禁化接线"
+      - "allowed_paths 派生失败时回退到卡面手写字段并打 WARN，不得静默放宽为全仓可写"
+      - "Non-Goals：不动 risk_level 三档语义，不做跨仓自动合入"
+    acceptance:
+      - "一条用例证明「卡面 allowed_paths 越出所属上下文 ⇒ plan --check 判红」，并配牙齿用例（把边界改宽必须判红）"
+      - "python3 scripts/legion_check.py → LEGION_OK divisions=3 drift=0"
+      - "bash scripts/all_gate.sh → ALL_GATE_OK"
+      - "对 xinda 未跟踪 .java 热区与 yiye 聚合模块各给一条当场复算命令（引用前必须复算，HC-05 同族）"
+    evidence:
+      - "本轮复算 registry.legion.yaml 三条 division 的 gate 与 known_gaps 原文"
+      - "docs/14 §4 的适应度函数入门禁先例（RED-first 覆盖存量rot）"
+    risk_level: confirm
+    owner: architect
+    status: planned
+    approval: none
+    allowed_paths:
+      - agentops/
+      - agentops_hub/
+      - policies/
+      - schemas/
+      - tests/
+      - "registry.legion.yaml"
+      - "docs/04_军团台账.md"
+    depends_on:
+      - FC-40
+    priority: 65
+
+  - id: FC-43
+    objective: 给 lesson 记忆加分层与可证伪口径——每条收进 lessons.yaml 的教训带 applies_when / confidence / source_card，被反证时自动降级到冷层并留审计，不再只靠「有没有回归用例」这一条存活判据
+    inputs:
+      - "agentops/memory/lessons.yaml（核心层）与 agentops/memory/check.py（存活率巡检）"
+      - "docs/06-self-evolution.md（自我进化节奏与 lesson 收割口径）"
+      - "docs/14_参照系调研_高star开源项目的规范门禁与前端范式_20261106.md §3（Voyager 验证后入库、ExpeL 置信度、Reflexion 反思、Letta core/archival 分层）"
+    constraints:
+      - "「只收已被回归用例钉住的教训」这条铁律不许放宽，新字段只加不改判据"
+      - "新字段在 v1 方言里必须可选，不得进 required 集（动必填集属 v2 迁移档）"
+      - "降级到冷层是移动条目而非删除，历史审计可追溯；不得物理删除任何 lessons 条目"
+      - "冷层文件不得被自动注入到卡面，注入面与存储面分离（Letta 自编辑不可观测的坑）"
+    acceptance:
+      - "python3 -m agentops.memory.check 输出含新口径的存活率读数（复算原样贴出）"
+      - "一条用例断言「缺 applies_when 的 lesson 不会被注入」；一条牙齿用例断言「反证后条目降级且不再被注入」"
+      - "bash scripts/all_gate.sh → ALL_GATE_OK"
+    evidence:
+      - "登记时未写代码；分层出处与判据缺口见 docs/14 §3"
+    risk_level: auto
+    owner: engineer
+    status: planned
+    approval: none
+    allowed_paths:
+      - agentops/memory/
+      - tests/
+      - "docs/06-self-evolution.md"
+      - "docs/04_军团台账.md"
+    depends_on: []
+    priority: 55
+
+  - id: FC-44
+    objective: 前端体验反哺基线并纠正一次跨源错配——把本仓 hermes_board 已有的可迁移 UI 基线登记为参照系，同时把「卡面引用的文件必须当场存在」做成机判，防止再派一张打不存在文件的卡
+    inputs:
+      - "hermes_board/web.py（语义 token、sticky 表头、空态文案、URL 过滤同步、KPI auto-fit 栅格实测在位）"
+      - "hermes_board/errors.py LABELS（状态色单一真源，前端不硬编码）"
+      - "yiye 战线 UI 实底：Element Plus + Vue3 + SCSS 的 admin 单应用，主题在 src/styles/var.css 且仍有硬编码色值（本轮取证）"
+      - "docs/14_参照系调研_高star开源项目的规范门禁与前端范式_20261106.md §B/§C（token 层、表格三态、过滤⇄URL、KPI 下钻、键盘捷径）"
+    constraints:
+      - "本卡不直接改 yiye 前端：跨仓改动由该项目自己的卡执行，本卡只落判据与参照系登记"
+      - "新增判据必须配牙齿用例（HC-22：空心断言比没断言更坏）"
+      - "不得为了让判据通过而把存量卡批量改 blocked 或删引用——只登记当日读数与失配事实"
+      - "记录层引用 grep 计数须当场复算，不沿用别轮数字（HC-02 同族）"
+      - "Non-Goals：不在本卡裁定设计系统换栈（Element Plus → 其他）属 human ADR"
+    acceptance:
+      - "一条用例断言「卡面 inputs 或 allowed_paths 指向不存在的路径 ⇒ plan --check 判红」，并配牙齿用例"
+      - "yiye 台账三张前端卡（YY-05 / YY-07 / YY-18）的锚点失配以当日 grep 读数写进 docs/12，包含复算命令"
+      - "docs/14 的 §B 模式表在 docs/07-adoption-guide.md 被指向一次（接入方读得到）"
+      - "bash scripts/all_gate.sh → ALL_GATE_OK"
+    evidence:
+      - "本轮取证：yiye 工作树内 useRenderLayout.tsx 命中数为 0，唯一 UI 应用为 Element Plus admin（复算：在 <ws>/yiye-main 下 grep -rl useRenderLayout 与 ls yudao-ui/）"
+      - "本轮 P0 读数：ALL_GATE_OK / 537 passed / INVENTORY agents=6 drift=0"
+    risk_level: auto
+    owner: engineer
+    status: planned
+    approval: none
+    allowed_paths:
+      - agentops/loop/
+      - schemas/
+      - tests/
+      - hermes_board/
+      - docs/
+      - "docs/04_军团台账.md"
+    depends_on: []
+    priority: 70
+
+  - id: FC-45
+    objective: 收口「会话 → skill → 开源产物」发布通道——把本机多 agent 会话沉淀为可复用 skill 与开源可读材料，并在逐文件来源确认与隐私双闸之后，由人类点名授权才推送公开远端
+    inputs:
+      - "FC-17（会话→开源产物脱敏通道定义）与 FC-25（发布门 B1-3 的 A 半边分层出仓）"
+      - "FC-16（开源仓补远端 CI，all_gate.sh 五联门禁目前只在本地跑）"
+      - "scripts/check_privacy.py 与 scripts/secret_scan.py（两闸现役判据）"
+      - "README.md §对外发布口径（2026-11-05 人类裁定）：扫描器绿不等于发布许可"
+    constraints:
+      - "推送属对外可见且不可逆动作：未获人类点名授权不得 git push，也不得以 --dry-run 结果冒充真人批准"
+      - "不得提交本机绝对路径、凭据、可寻址主机信息；逐文件来源确认先于任何批量 add（docs/11 §7）"
+      - "他人未提交在制品不许代提交也不许改动：hermes_board/kanban.py、hermes_board/web.py、tests/test_board_readonly.py、tests/test_kanban_watch.py、scripts/verify_card_execution.py 登记时为脏"
+      - "不动 schemas/backlog.json、guard 档位、human 阈值来凑门禁通过"
+      - "skill 产物里不得写死本机 profile 路径或模型别名（kimi/deepseek 已由人类裁定摘除，不得借发布粘回）"
+    acceptance:
+      - "生成件清单（哪些会话进哪个 skill、脱敏前后差异）落 docs/，且 python3 scripts/check_secrets.py 与 check_privacy.py 双闸绿"
+      - "复算 git rev-list --count origin/main..main 的领先条数写进待批清单，push 动作本身标为「等人」"
+      - "FC-17 / FC-25 的未完成面在本卡 evidence 里如实分开，不得口头宣称已修"
+      - "bash scripts/all_gate.sh → ALL_GATE_OK"
+    evidence:
+      - "本轮复算：git remote -v → origin 指向公开 gitee 仓；git ls-remote --heads origin 可达（返回两分支 SHA）；本地领先 origin/main 14 个提交"
+      - "本轮复算：.gitignore 第 33 行忽略 agentops/registry.yaml，现场登记表此前缺失导致 inventory 走 HC-09 回退，现已补齐为 agents=6"
+    risk_level: human
+    owner: documenter
+    status: planned
+    approval: "pending_human：本机领先公开远端 14 个提交（复算 git rev-list --count origin/main..main），推送需人类点名授权；README §对外发布口径 与 docs/11 B1-3 均要求逐文件确认，扫描器绿不构成发布许可"
+    allowed_paths:
+      - docs/
+      - "docs/04_军团台账.md"
+      - scripts/
+      - ".gitignore"
+      - "README.md"
+    depends_on:
+      - FC-17
+      - FC-25
+    priority: 50
+
+  - id: FC-46
+    objective: 修密钥扫描的连字符词误判——`task-dispatch` 一类自然语言词被「OpenAI 形态 key」判据当成 `sk-` 前缀命中，使第 1 联门禁在他人在制品上判红；收紧形状判据并同时保住真 key 的杀伤力
+    inputs:
+      - "scripts/secret_scan.py（判据本体）与 scripts/check_secrets.py（同族面）"
+      - "本轮实测失败读数：`bash scripts/all_gate.sh` 第 1 行 SECRET_SCAN_FAIL，命中 hermes_dispatch/cli.py:3、hermes_dispatch/__init__.py:3、tests/test_hermes_dispatch.py:3、docs/README.md:52 共 5 处，样本均为 `sk-dispa…`"
+      - "git status --short 读数：上述四个文件当日为未跟踪/未提交在制品（并发 agent 所写），本卡不改它们"
+    constraints:
+      - "只许收紧误报，不许放宽检出：真 key 形状（`sk-` + 长 base62 随机段）必须仍判红，须配牙齿用例证明没被空心化（HC-22）"
+      - "不得为了让门禁变绿而删除命中项、把扫描目标缩到子集、或把门禁步骤数改小"
+      - "不改动他人未提交在制品本身（含其文档文件名）；判据改动落 scripts/，文件名归属由该项目自己裁定"
+      - "命中清单仍须逐条打印到 stdout，保持与本轮相同的可归因形态（哪条规则、哪个文件行号、脱敏样本）"
+    acceptance:
+      - "一条用例：字符串 `task-dispatch-and-execution-view` 必须判绿；另一条用例：形如 sk- 加 20 位以上随机段的夹具必须判红——两条同文件成对出现"
+      - "复算 `bash scripts/all_gate.sh`：第 1 联在他人 WIP 存在的情况下不再因该词判红，其余四联读数如实分开报告"
+      - "docs/03-gate-rules.md 若涉及扫描口径则同页更新，其他文档只引用不另写一份"
+    evidence:
+      - "本轮读数取自 14:0x 的完整门禁日志（543 passed / AGENT_EVAL_OK / LEGION_OK divisions=3 drift=0 / PREFLIGHT_OK，仅 SECRET_SCAN 一步失败）"
+      - "归因复算：`python3 scripts/secret_scan.py` 命中面全部落在未跟踪的 `task-dispatch` 命名上，本批卡新增文件命中数为 0"
+    risk_level: auto
+    owner: engineer
+    status: planned
+    approval: none
+    allowed_paths:
+      - scripts/
+      - tests/
+      - "docs/03-gate-rules.md"
+      - "docs/04_军团台账.md"
+    depends_on: []
+    priority: 85
+
