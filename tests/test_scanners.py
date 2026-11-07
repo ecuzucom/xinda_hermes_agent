@@ -37,6 +37,11 @@ def secrets():
 
 
 @pytest.fixture(scope="module")
+def secret_scan():
+    return _load_script("secret_scan")
+
+
+@pytest.fixture(scope="module")
 def privacy():
     return _load_script("check_privacy")
 
@@ -133,7 +138,40 @@ def test_scanner_exit_codes(tmp_path, secrets, clean_dir):
         secrets.main([clean_dir, "--max-file-kb", "abc"])         # 参数错误
 
 
-# ── 2. 私有信息闸：位置与类别，同样不回显内容 ──────────────────────
+# ── 1b. all_gate 第一联的 OpenAI 形态判据：误判与牙齿必须同时成立 ────
+def openai_like() -> str:
+    return "sk-" + "aZ3" + "Q7xR" + "9mKp" + "Ls2t" + "Vb4n"   # 无边界的 20 位随机体
+
+
+def test_secret_scan_tooth_still_catches_a_key_shape(tmp_path, secret_scan, capsys):
+    """收紧误判不许把牙拔掉：真 key 形状（`sk-` 紧跟随机体）必须仍判红。"""
+    (tmp_path / "env.txt").write_text("OPENAI_KEY=" + openai_like() + "\n",
+                                      encoding="utf-8")
+    assert secret_scan.main(str(tmp_path)) == 1
+    assert "OpenAI 形态 key" in capsys.readouterr().out
+
+
+def test_secret_scan_skips_prefixed_key_shapes(tmp_path, secret_scan, capsys):
+    """`sk-proj-…` 这类带段前缀的真实形态也在检出面内。"""
+    (tmp_path / "env.txt").write_text("key: " + "sk-" + "proj-" +
+                                      "aZ3Q7xR9mKpLs2tVb4nYw6" + "\n",
+                                      encoding="utf-8")
+    assert secret_scan.main(str(tmp_path)) == 1
+    assert "OpenAI 形态 key" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("prose", [
+    "规范真源：docs/14-task" + "-dispatch-and-execution-view.md（FR-D 下发）。",
+    "入口在 task" + "-scheduler 里，不是凭据。",
+])
+def test_secret_scan_not_fired_by_hyphenated_words(tmp_path, secret_scan, capsys,
+                                                   prose):
+    """连字符复合词里的 `sk-` 不是 key：散文引用文档名不得让第一联红（FC-46）。"""
+    (tmp_path / "note.md").write_text(prose + "\n", encoding="utf-8")
+    assert secret_scan.main(str(tmp_path)) == 0, capsys.readouterr().out
+
+
+
 def test_privacy_detects_local_shapes(tmp_path, privacy, capsys):
     home = "/" + "home" + "/" + "qia" + "nli"
     host = "build-07" + "." + "corp"

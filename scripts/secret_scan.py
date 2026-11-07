@@ -6,7 +6,10 @@ import sys
 from pathlib import Path
 
 PATTERNS = [
-    (re.compile(r"sk-[A-Za-z0-9_-]{16,}"), "OpenAI 形态 key"),
+    # 前置词边界（与 check_secrets.py 的 openai-style-key 同一口径）：连字符复合词里
+    # 的 sk- 不是 key（task-dispatch / task-scheduler 曾被判成 OpenAI key，FC-46）。
+    # 只摘掉「sk- 紧跟在单词字符之后」这一种不可能是真 key 的形状，检出面不缩。
+    (re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"), "OpenAI 形态 key"),
     (re.compile(r"(?:AKIA|LTAI)[A-Za-z0-9]{12,}"), "云厂商 AK"),
     (re.compile(r"(?i)(token|secret|password|api[_-]?key)\b[\"']?\s*[:=]\s*[\"']?(?!\$\{|\{\{|your|<|PLACEHOLDER|example)[A-Za-z0-9+/_-]{12,}"),
      "赋值形态凭据"),

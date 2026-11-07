@@ -48,7 +48,9 @@ _AGENT_COMMANDS = ("hermes", "openclaw", "qoder", "qoder-cn",
                    "claude", "codex", "ollama")
 _SECRET_RE = re.compile(
     r"(?i)(?:api[_-]?key|token|secret|password|credential)\s*[:=]\s*\S+|"
-    r"(?:sk-[A-Za-z0-9_-]{12,}|Bearer\s+[A-Za-z0-9._-]{12,})")
+    # 前置词边界同 secret_scan.py 的 OpenAI 形态判据（FC-46）：连字符复合词里的
+    # sk- 不是 key，否则 task-dispatch 这类文档名会被判成凭据。
+    r"(?:\bsk-[A-Za-z0-9_-]{12,}|Bearer\s+[A-Za-z0-9._-]{12,})")
 
 
 def _load_yaml(path):
