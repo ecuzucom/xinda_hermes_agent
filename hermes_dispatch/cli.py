@@ -490,7 +490,8 @@ CONTROL_VERBS: dict[str, dict] = {
     #   pair        一个 task + 一个 profile（reassign）
     #   edge        两个 task 走位置参，顺序即语义：父在前、子在后（link/unlink）
     "start":   {"cmd": "promote",  "shape": "task_reason",
-                "zh": "todo/blocked → ready，等派发器起 worker"},
+                "zh": "todo/blocked → ready，等派发器起 worker"
+                      "（scheduled 卡不吃这个动词，要 resume）"},
     "pause":   {"cmd": "schedule", "shape": "task_reason",
                 "zh": "转入 Scheduled（等时间，不是等人放行）"},
     "block":   {"cmd": "block",    "shape": "task_reason", "kind": True,

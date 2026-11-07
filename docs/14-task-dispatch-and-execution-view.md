@@ -90,13 +90,20 @@ python3 -m hermes_dispatch status [--board <slug>] [--card <id>] [--json] [--ful
   同写一棵工作树——`release`(reclaim) 只释放 claim、**不改状态声明**，卡回到 `ready`
   后当场被重新 claim（新 pid 起跑）。要把卡真正撤出队列只有 `pause`(schedule)。
   编制配额（≤3 并行 + 单写者，`FC-11`）因此不能靠回收来守，只能靠 `pause` 或分批发。
+- **排队交给板上的边，人不再反复 `pause`**（同日实测）：把 4 张 `dir:` 同树卡串成
+  FC-65→66→67→68 三条 `link` 边后，`resume`(unblock) 使三张子卡从 `scheduled` 回到队列，
+  看板父门把它们留在 `todo`（上游口径：`ready` 除非有父卡未 `done`/`archived`，
+  `claim` 时还会再算一次），`dispatch --dry-run` 复算 `Promoted: 0 Spawned: 0`；
+  父卡闭环后由派发器自己的 `recompute_ready` 放行下一张。**注意 `start`(promote) 只吃
+  `todo`/`blocked`，`scheduled` 卡要的是 `resume`**——拿错动词上游直接拒。
 
 ## 4. 验收（机判）
 
 - `tests/test_hermes_dispatch.py`：FR-D1..D7 的 REFUSED/dry-run/审计/回显路径，
   FR-D8 的四种工作树形态与 `--branch`/`--project` 配对、FR-D9 的三档映射与「未指定/未透传」
   两条打话、FR-D10 的动词白名单与参数形状（含 `stop` 不出 `--rm`）、FR-D11 的
-  `edit`+`set-model` 两条命令，及 FR-V4 单卡直查（含 `closed_unfinished` 可见）。
+  `edit`+`set-model` 两条命令，FR-D12 的 edge 形状（argv 逐字、`--reason` 打话不进命令串、
+  非两张即拒）与每个动词的 `--reason` 落审计，及 FR-V4 单卡直查（含 `closed_unfinished` 可见）。
 - `tests/test_worktree_readings.py`：FR-W1..W5 的读数、缺列容错、只读边界与隐私默认位。
 - `tests/test_kanban_watch.py`：FR-V2「归档≠跑成」单列与播报。
 - `tests/test_board_readonly.py`：FR-V2 的 outcome 标签单一真源（走 `/api/filters`）。
