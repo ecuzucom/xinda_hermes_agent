@@ -23,7 +23,7 @@
 | 编号 | 需求 | 判据 |
 |---|---|---|
 | FR-D1 | 只暴露三类动作：**建卡**（`create`）、**生命周期控制**（一张固定动词白名单，逐条映射到看板既有的子命令）、**改卡**（`edit`/`set-model`）；不代理 chat/exec/dispatch/daemon/gc/repair 等其它 hermes 子命令 | 代码里出现的外部命令仅限 `create`、`promote`、`schedule`、`block`、`unblock`、`reclaim`、`archive`、`complete`、`reassign`、`link`、`unlink`、`edit`、`set-model`（`CONTROL_VERBS` 是唯一白名单表）；`--rm` 一个都不出现 |
-| FR-D2 | 参数白名单：assignee ∈ `coordinator/architect/engineer/reviewer/documenter`（`04-legion-roles.md` 的五个同名 profile）；title 非空、单行、不以 `-` 开头、≤200 字节；`--created-by` 非空、单行、不以 `-` 开头、≤64 字节（它同样落进卡片与单行台账）；正文 ≤16KB；`--max-runtime` ∈ 60..7200 秒（默认 900）；`--max-retries` ∈ 1..5（默认 2） | 任一越界 → stderr 打 `REFUSED: …`、退出码 2，不产生卡片 |
+| FR-D2 | 参数白名单：assignee ∈ `coordinator/architect/engineer/reviewer/documenter`（`04-legion-roles.md` 的五个同名 profile）；title 非空、单行、不以 `-` 开头、≤200 字节；`--created-by` 非空、单行、不以 `-` 开头、≤64 字节（它同样落进卡片与单行台账）；正文 ≤16KB；`--max-runtime` ∈ 60..7200 秒（默认 1800，取据见 §3 的 completed 分布）；`--max-retries` ∈ 1..5（默认 2） | 任一越界 → stderr 打 `REFUSED: …`、退出码 2，不产生卡片 |
 | FR-D3 | 看板必须真实存在：`--board` 的 slug 要能在 `HERMES_HOME/kanban/boards/` 下盘点到，未知即 REFUSED 并列出可用 slug | 防「派到不存在的板、卡静默蒸发」 |
 | FR-D4 | 不拼 shell：外部命令一律 subprocess 列表参数；正文经临时文件以 `--body-file` 传递，不进命令串 | 审计与代码走查均可复核 |
 | FR-D5 | `--dry-run` 只打印将执行的命令，不创建卡 | 退出码 0，审计行记 `dry_run: true` |
@@ -86,10 +86,17 @@ python3 -m hermes_dispatch status [--board <slug>] [--card <id>] [--json] [--ful
   （隐私判据见 `18` §1 FR-W5，本页不重述）。
 - hermes 可执行定位顺序：`HERMES_DISPATCH_BIN` → PATH → `~/.nvm/versions/node/*/bin/hermes`。
 - **`dir:` 形态的并发代价是实测过的**（2026-11-07 本包首派）：同一板一次下发 4 张
-  `dir:` 卡，派发器（`hermes-shuttle-loop.timer`，每 15 分钟）在数秒内起 4 个 worker
-  同写一棵工作树——`release`(reclaim) 只释放 claim、**不改状态声明**，卡回到 `ready`
-  后当场被重新 claim（新 pid 起跑）。要把卡真正撤出队列只有 `pause`(schedule)。
+  `dir:` 卡，派发器在数秒内起 4 个 worker 同写一棵工作树——`release`(reclaim) 只释放
+  claim、**不改状态声明**，卡回到 `ready` 后当场被重新 claim（新 pid 起跑）。要把卡真正
+  撤出队列只有 `pause`(schedule)。
   编制配额（≤3 并行 + 单写者，`FC-11`）因此不能靠回收来守，只能靠 `pause` 或分批发。
+  **派发器本体（同日纠偏，先前写成 `hermes-shuttle-loop.timer` 是错判）**：真正起 worker
+  的是**嵌在 `hermes-gateway` 里的 kanban dispatcher**，`interval=60.0s`，日志逐板打
+  `kanban dispatcher [<board>]: spawned=… crashed=… timed_out=… promoted=… auto_blocked=…`
+  （复算：`tail -c 300000 ~/.hermes/logs/gateway.log | tr -d '\0' | grep "kanban dispatcher"`）。
+  `hermes-shuttle-loop.timer`（每 15 分钟）跑的是 `agent_ide` 仓自己的 `hermes_loop.py
+  run-once` 自主开发循环，与看板派单无关，它自己的 `max_cycles_per_day=8`
+  耗尽只会打 `HERMES_LOOP: PASS budget_exhausted cycles=8`——两者此前被本仓混为一谈。
 - **排队交给板上的边，人不再反复 `pause`**（同日实测）：把 4 张 `dir:` 同树卡用 `link`
   串成卡面降序的链 FC-65→FC-67→FC-66→FC-68（板上实有 4 条边，多出的 FC-65→FC-66
   是同向冗余、不构成环），`resume`(unblock) 使三张子卡从 `scheduled` 回到队列，
@@ -101,6 +108,24 @@ python3 -m hermes_dispatch status [--board <slug>] [--card <id>] [--json] [--ful
   压出来是看板 `1/1/1/1`（`SELECT priority FROM tasks` 复算四张全为 1），派发器在同一档里
   分不出先后——所以「更急的卡先跑」只能由依赖边的形状表达，这也是 FR-D12 存在的理由；
   链的方向按 `18` FR-P2 的口径取卡面降序（72→70→68→64）。
+- **并发上限是主机级、且只在网关启动时读一次**（2026-11-07 调度停摆复盘）：
+  `kanban.max_in_progress` 未配时按内存推导缺省
+  `clamp(MemTotal_MB/512, 2, 8)`（本机 `free -m` = 23903MB → 46 → 夹到上界 **8**），而它是**主机级**额度
+  （别的板在跑的 worker 一起计入，上游 `kanban_db_dispatch.py` 注释原话）。实测代价：
+  起 worker 时并发=5 的那批 run 结局是 `timed_out 7 / crashed 5 / completed 1`。
+  现配 `kanban.max_in_progress=3`（`hermes config set`，与 `FC-11` 编制配额同一把尺），
+  但 `_DispatcherSettings` 明写「read once at boot (restart to apply)」——**改完必须重启
+  `hermes-gateway.service` 才生效**；生效判据是日志出现 `kanban dispatcher: max_in_progress=3`
+  且四板 `running` 合计钉在 3。重启会把在飞 worker 打成 orphan→计入 crashed（本机实测 7 张），
+  这批属外部事件致死，`resume`(unblock) 会把 `consecutive_failures` 归零后重新排队。
+- **超时才是 blocked 的主型，而缺省预算本身太小**（同役复算）：四板 blocked 61 张里
+  `gave_up: elapsed Ns > limit Ns` 占大头（inspect 19、xinda-zy 15、yiye-main 4）。
+  17 次 completed run 的时长分布 **p25=136s / 中位=648s / p75=2650s / p90=5369s**
+  （`SELECT started_at,ended_at FROM task_runs WHERE outcome='completed'` 跨四板合并），
+  即旧缺省 900s 只覆盖 59% 的历史成功 run、1800s 覆盖 65%——**派单缺省本身在制造超时型
+  blocked**，故 FR-D2 的 `--max-runtime` 缺省改为 1800。另一头，`max_runtime` 上游只在
+  `create` 提供、`edit` 不收（实测 `hermes kanban edit -h` 无该 flag），**已建卡的预算改不了**，
+  预算给错的卡只能重派，不能就地修——这条是 FR-D11 的实测边界。
 
 ## 4. 验收（机判）
 

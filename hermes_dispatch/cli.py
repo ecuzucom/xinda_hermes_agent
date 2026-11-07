@@ -34,7 +34,10 @@ from hermes_board import kanban
 ASSIGNEES = ("coordinator", "architect", "engineer", "reviewer", "documenter")
 TITLE_MAX_BYTES = 200
 BODY_MAX_BYTES = 16384
-RUNTIME_MIN, RUNTIME_MAX, RUNTIME_DEFAULT = 60, 7200, 900
+# 缺省时限 1800s 不是拍脑袋：四板 17 次 completed run 的实测分布是
+# p25=136s / 中位=648s / p75=2650s / p90=5369s（2026-11-07 复算，见 docs/14 §3），
+# 旧缺省 900s 只覆盖 59% 的历史成功 run——缺省本身就制造超时型 blocked。
+RUNTIME_MIN, RUNTIME_MAX, RUNTIME_DEFAULT = 60, 7200, 1800
 RETRY_MIN, RETRY_MAX, RETRY_DEFAULT = 1, 5, 2
 CREATED_BY_MAX_BYTES = 64
 # 卡面急迫度的域按方言两把尺（真源 docs/02-card-schema.md §1.1）：v2 中枢 0..9，

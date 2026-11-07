@@ -353,6 +353,18 @@ def test_submit_audit_records_worktree_and_priority(home):
     assert entry["declared_priority"] == 88 and entry["board_priority"] == 2
 
 
+def test_runtime_default_covers_the_measured_completed_runs(home, capsys):
+    """缺省时限有实测依据：四板 17 次 completed run 的分布是 p25=136s / 中位=648s /
+    p75=2650s / p90=5369s，旧缺省 900s 只覆盖 59% 的历史成功 run——**缺省本身在制造
+    超时型 blocked**（2026-11-07 调度停摆复盘），所以缺省位取 1800s（覆盖 65%）。"""
+    assert cli.RUNTIME_DEFAULT == 1800, cli.RUNTIME_DEFAULT
+    capsys.readouterr()
+    assert _submit(home) == 0
+    argv = _argv(home)
+    assert argv[argv.index("--max-runtime") + 1] == "1800"
+    assert _audit_lines(home)[-1]["max_runtime"] == 1800
+
+
 def _control(home, verb, *extra):
     return cli.main(["control", "--board", "test-board", verb, *extra])
 
