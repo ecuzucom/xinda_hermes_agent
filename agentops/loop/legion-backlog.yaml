@@ -715,8 +715,8 @@ tasks:
     objective: 修 cron 调度链的 hermes 可执行文件解析——tick 在 crontab 环境下 PATH=/usr/bin:/bin，而 hermes 装在 nvm 版本目录里，shutil.which 拿不到，于是每 30 分钟的派单 tick 全部空转；本卡只修解析与可观测性，不擅自打开自动派发
     inputs:
       - "复算 1：grep -c '找不到 hermes 可执行文件' ~/.openclaw/logs/agent-loop-tick.log → 52（日志 13535 字节，最后写于 2026-11-05 18:00 那一次 tick）"
-      - "复算 2：env -i HOME=$HOME PATH=/usr/bin:/bin /usr/bin/python3 -c \"import shutil;print(shutil.which('hermes'))\" → None；同环境下 INSP_HERMES_BIN=/home/xindakeji/.nvm/versions/node/v24.22.1/bin/hermes 时 --dry-run → DRY_RUN task=AG-15 role=engineer（证明唯一断点就是解析，不是看板或权限）"
-      - "真值：hermes 是 nvm 符号链接 /home/xindakeji/.nvm/versions/node/v24.22.1/bin/hermes -> ../lib/node_modules/hermes-agent/bin/hermes.js（版本目录随 node 升级漂移，硬编码即埋雷）"
+      - "复算 2：env -i HOME=$HOME PATH=/usr/bin:/bin /usr/bin/python3 -c \"import shutil;print(shutil.which('hermes'))\" → None；同环境下 INSP_HERMES_BIN=<HOME>/.nvm/versions/node/v24.22.1/bin/hermes 时 --dry-run → DRY_RUN task=AG-15 role=engineer（证明唯一断点就是解析，不是看板或权限）"
+      - "真值：hermes 是 nvm 符号链接 <HOME>/.nvm/versions/node/v24.22.1/bin/hermes -> ../lib/node_modules/hermes-agent/bin/hermes.js（版本目录随 node 升级漂移，硬编码即埋雷）"
       - scripts/agent_loop_tick.py:56-60 的 _hermes_bin()（先读 INSP_HERMES_BIN 且校验 os.access X_OK，再退到 shutil.which）；crontab 行 # INSP agent-loop-tick 现用绝对 /usr/bin/python3，未带任何 PATH/env 前缀
       - 排程真值表在 docs/01_军团调度协议.md（记录层），本卡不得改那条链的间隔、并发上限或看板名
     constraints:
@@ -1899,7 +1899,7 @@ tasks:
   - id: FC-61
     objective: 工作树读数的隐私默认位与 pid 并排（FR-W5/W3）——默认渲染只出路径末段或相对形态，全路径需显式开关；worker_pid 与两张时钟并排但不参与判定
     inputs:
-      - "复算 `grep -o 'workspace_path' /home/xindakeji/.hermes/kanban/boards/inspect-robot-ws/kanban.db | head -1` 命中，且该列现网存的是本机绝对路径（本轮读数里 dir 卡的 workdir 指向 /tools/workspace 下）"
+      - "复算 `grep -o 'workspace_path' <HOME>/.hermes/kanban/boards/inspect-robot-ws/kanban.db | head -1` 命中，且该列现网存的是本机绝对路径（本轮读数里 dir 卡的 workdir 指向 /tools/workspace 下）"
       - "本机纪律已把「凭据与本机可寻址信息不进对外面」写成规则；发布侧既有 `scripts/check_privacy.py` 是判据真源，本卡引用它、不重述其规则"
     constraints:
       - "不许把 scratch 工作树的内容读进看板：只报类型、路径末段与存在性"
@@ -2255,3 +2255,56 @@ tasks:
       - FC-72
     priority: 48
     note: "与 FC-72 同族但判据不同：FC-72 认「父卡死门」，本卡认「自己反复跑满预算」；两卡都只读、都单文件，本地 ollama 档可直接承接。看板卡 t_70682082，父边 t_cd35c2c5→t_70682082。"
+  - id: FC-74
+    objective: "开源化前置卫生扫描——对 git 已跟踪文件全量跑 scripts/check_secrets.py + scripts/check_privacy.py，产出双色清单（红项=阻断 gitee 推送、黄项=需复核；只记 路径+行号+规则名，值一律 <redacted>）归档 agentops/runs/FC-74/；属开源化（FC-45 范围）的前置门禁数据。本地 ollama 可直接处理：跑扫描、汇总、归档，无需云端推理"
+    inputs:
+      - "git ls-files 全量已跟踪面（state/board.db 等已 gitignore 不在面内）"
+      - "scripts/check_secrets.py / scripts/check_privacy.py（all_gate 五联已含，本卡复用为推送门禁专用清单）"
+      - "已知命中线索：docs/12 与各台账含 /tools/workspace 绝对路径；check_privacy 的 local-username 规则是否命中以扫出为准（docs/14 第二轮曾实测命中过 /home 用户名一处并已修）"
+    constraints:
+      - "只读扫描：不改任何被跟踪文件，脱敏改写属后续卡或人类裁定"
+      - "清单不贴密钥值与完整命中行，只给 路径+行号+规则名"
+      - "红项必须阻断推送结论——没有牙齿的绿不算绿（FC-67 口径）"
+    acceptance:
+      - "WHEN 扫描完成 THE SYSTEM SHALL 输出两扫描器各自计数与双色清单，并明确写「可推送/不可推送」结论"
+      - "WHEN 注入带假密钥的 scratch 跟踪文件重扫 THE SYSTEM SHALL 判红（牙齿用例）"
+    evidence:
+      - "agentops/runs/FC-74/（双色清单 + 计数 + 牙齿用例判红输出）"
+    risk_level: auto
+    owner: engineer
+    status: backlog
+    approval: none
+    allowed_paths:
+      - agentops/runs/FC-74/
+      - tests/
+    depends_on: []
+    priority: 90
+    note: "本地 ollama 档可直接承接：单命令扫描+汇总归档，机械任务。FC-72/73 号位已被死门/棘轮卡占用（并行会话，2026-11-07 22:40），本卡顺延取 74。"
+  - id: FC-75
+    objective: "派单路由上链——把 AGENTS.md 模型路由裁定落成 scripts/agent_loop_tick.py 的选卡规则：机械卡（note 标「本地可承接」或 skill 属 build_and_test/扫描归档类）直接提交 hermes 看板由纯本地 ollama 执行；note 声明「需复杂推理」的卡不进本地通道，记 handoff 转交 qoder-cn；不改卡面方言（复用既有可选 note/skill 字段，不新增字段——迁方言属人类裁定档 FC-07）"
+    inputs:
+      - "scripts/agent_loop_tick.py 与既有测试面 tests/test_agent_loop_tick.py / tests/test_tick_single_dispatcher.py"
+      - "AGENTS.md 模型路由裁定：hermes 纯本地推理、fallback_providers=[]、无云端兜底；复杂任务转 qoder-cn -p"
+      - "样例卡面：FC-72/73/74 的 note「本地 ollama 档可直接承接」形状"
+    constraints:
+      - "不改卡面 schema/required 集；不放宽在飞闸（全局 ≤1）与同名卡去重"
+      - "路由判定写进 tick 审计行（channel=local|handoff + reason），可追溯"
+      - "提交出口仍只有白名单脚本，不因路由新增网络安装"
+    acceptance:
+      - "WHEN tick 选中机械卡 THE SYSTEM SHALL 经白名单脚本提交 hermes 看板并记 channel=local"
+      - "WHEN 卡 note 声明需复杂推理 THE SYSTEM SHALL 不提交本地通道且记 channel=handoff 与原因"
+      - "WHEN 注入路由漂移用例（复杂卡标成 local） THE SYSTEM SHALL 判红（牙齿用例）"
+    evidence:
+      - "agentops/runs/FC-75/（tick --dry-run 审计行样例 + 牙齿用例判红输出）"
+    risk_level: auto
+    owner: engineer
+    status: backlog
+    approval: none
+    allowed_paths:
+      - scripts/
+      - tests/
+      - docs/01_军团调度协议.md
+      - agentops/runs/FC-75/
+    depends_on: []
+    priority: 86
+    note: "单文件规则+测试面已在，本地 ollama 档可直接承接；若 FC-07 未来裁定卡面加 runtime 字段，本卡按裁定改实现，不自行迁方言。"

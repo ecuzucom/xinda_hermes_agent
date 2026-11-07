@@ -1,0 +1,353 @@
+{
+  "target": "/tools/workspace/hermes-agent",
+  "count": 57,
+  "by_rule": {
+    "workspace-abs-path": 39,
+    "local-username": 9,
+    "local-home-path": 9
+  },
+  "findings": [
+    {
+      "file": "./projects.yaml",
+      "line": 5,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=17)"
+    },
+    {
+      "file": "./projects.yaml",
+      "line": 7,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=17)"
+    },
+    {
+      "file": "./projects.yaml",
+      "line": 8,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=17)"
+    },
+    {
+      "file": "./projects.yaml",
+      "line": 16,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=17)"
+    },
+    {
+      "file": "./projects.yaml",
+      "line": 18,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=17)"
+    },
+    {
+      "file": "./projects.yaml",
+      "line": 19,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=17)"
+    },
+    {
+      "file": "./projects.yaml",
+      "line": 26,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=17)"
+    },
+    {
+      "file": "./projects.yaml",
+      "line": 28,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=17)"
+    },
+    {
+      "file": "./projects.yaml",
+      "line": 29,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=17)"
+    },
+    {
+      "file": "./agentops/loop/backlog.yaml",
+      "line": 16,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=16)"
+    },
+    {
+      "file": "./agentops/loop/backlog.yaml",
+      "line": 30,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=18)"
+    },
+    {
+      "file": "./agentops/loop/backlog.yaml",
+      "line": 39,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=16)"
+    },
+    {
+      "file": "./agentops/loop/backlog.yaml",
+      "line": 82,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=16)"
+    },
+    {
+      "file": "./agentops/loop/backlog.yaml",
+      "line": 198,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=18)"
+    },
+    {
+      "file": "./agentops/loop/backlog.yaml.bak-20261107_194408",
+      "line": 16,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=16)"
+    },
+    {
+      "file": "./agentops/loop/backlog.yaml.bak-20261107_194408",
+      "line": 30,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=18)"
+    },
+    {
+      "file": "./agentops/loop/backlog.yaml.bak-20261107_194408",
+      "line": 39,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=16)"
+    },
+    {
+      "file": "./agentops/loop/backlog.yaml.bak-20261107_194408",
+      "line": 82,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=16)"
+    },
+    {
+      "file": "./agentops/loop/backlog.yaml.bak-20261107_194408",
+      "line": 198,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=18)"
+    },
+    {
+      "file": "./agentops/loop/legion-backlog.yaml",
+      "line": 1013,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=17)"
+    },
+    {
+      "file": "./agentops/loop/legion-backlog.yaml",
+      "line": 1015,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=17)"
+    },
+    {
+      "file": "./agentops/loop/legion-backlog.yaml",
+      "line": 1027,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=17)"
+    },
+    {
+      "file": "./agentops/loop/legion-backlog.yaml",
+      "line": 1629,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=16)"
+    },
+    {
+      "file": "./agentops/loop/legion-backlog.yaml.bak-20261107_223532_legion_r2",
+      "line": 718,
+      "rule": "local-username",
+      "masked": "xi*** (len=9)"
+    },
+    {
+      "file": "./agentops/loop/legion-backlog.yaml.bak-20261107_223532_legion_r2",
+      "line": 718,
+      "rule": "local-home-path",
+      "masked": "/h*** (len=16)"
+    },
+    {
+      "file": "./agentops/loop/legion-backlog.yaml.bak-20261107_223532_legion_r2",
+      "line": 719,
+      "rule": "local-username",
+      "masked": "xi*** (len=9)"
+    },
+    {
+      "file": "./agentops/loop/legion-backlog.yaml.bak-20261107_223532_legion_r2",
+      "line": 719,
+      "rule": "local-home-path",
+      "masked": "/h*** (len=16)"
+    },
+    {
+      "file": "./agentops/loop/legion-backlog.yaml.bak-20261107_223532_legion_r2",
+      "line": 1013,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=17)"
+    },
+    {
+      "file": "./agentops/loop/legion-backlog.yaml.bak-20261107_223532_legion_r2",
+      "line": 1015,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=17)"
+    },
+    {
+      "file": "./agentops/loop/legion-backlog.yaml.bak-20261107_223532_legion_r2",
+      "line": 1027,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=17)"
+    },
+    {
+      "file": "./agentops/loop/legion-backlog.yaml.bak-20261107_223532_legion_r2",
+      "line": 1629,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=16)"
+    },
+    {
+      "file": "./agentops/loop/legion-backlog.yaml.bak-20261107_223532_legion_r2",
+      "line": 1902,
+      "rule": "local-username",
+      "masked": "xi*** (len=9)"
+    },
+    {
+      "file": "./agentops/loop/legion-backlog.yaml.bak-20261107_223532_legion_r2",
+      "line": 1902,
+      "rule": "local-home-path",
+      "masked": "/h*** (len=16)"
+    },
+    {
+      "file": "./agentops/loop/legion-backlog.yaml.bak-20261107_fc7475",
+      "line": 718,
+      "rule": "local-username",
+      "masked": "xi*** (len=9)"
+    },
+    {
+      "file": "./agentops/loop/legion-backlog.yaml.bak-20261107_fc7475",
+      "line": 718,
+      "rule": "local-home-path",
+      "masked": "/h*** (len=16)"
+    },
+    {
+      "file": "./agentops/loop/legion-backlog.yaml.bak-20261107_fc7475",
+      "line": 719,
+      "rule": "local-username",
+      "masked": "xi*** (len=9)"
+    },
+    {
+      "file": "./agentops/loop/legion-backlog.yaml.bak-20261107_fc7475",
+      "line": 719,
+      "rule": "local-home-path",
+      "masked": "/h*** (len=16)"
+    },
+    {
+      "file": "./agentops/loop/legion-backlog.yaml.bak-20261107_fc7475",
+      "line": 1013,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=17)"
+    },
+    {
+      "file": "./agentops/loop/legion-backlog.yaml.bak-20261107_fc7475",
+      "line": 1015,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=17)"
+    },
+    {
+      "file": "./agentops/loop/legion-backlog.yaml.bak-20261107_fc7475",
+      "line": 1027,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=17)"
+    },
+    {
+      "file": "./agentops/loop/legion-backlog.yaml.bak-20261107_fc7475",
+      "line": 1629,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=16)"
+    },
+    {
+      "file": "./agentops/loop/legion-backlog.yaml.bak-20261107_fc7475",
+      "line": 1902,
+      "rule": "local-username",
+      "masked": "xi*** (len=9)"
+    },
+    {
+      "file": "./agentops/loop/legion-backlog.yaml.bak-20261107_fc7475",
+      "line": 1902,
+      "rule": "local-home-path",
+      "masked": "/h*** (len=16)"
+    },
+    {
+      "file": "./agentops/loop/legion-backlog.yaml.bak-20261107_sanitize",
+      "line": 718,
+      "rule": "local-username",
+      "masked": "xi*** (len=9)"
+    },
+    {
+      "file": "./agentops/loop/legion-backlog.yaml.bak-20261107_sanitize",
+      "line": 718,
+      "rule": "local-home-path",
+      "masked": "/h*** (len=16)"
+    },
+    {
+      "file": "./agentops/loop/legion-backlog.yaml.bak-20261107_sanitize",
+      "line": 719,
+      "rule": "local-username",
+      "masked": "xi*** (len=9)"
+    },
+    {
+      "file": "./agentops/loop/legion-backlog.yaml.bak-20261107_sanitize",
+      "line": 719,
+      "rule": "local-home-path",
+      "masked": "/h*** (len=16)"
+    },
+    {
+      "file": "./agentops/loop/legion-backlog.yaml.bak-20261107_sanitize",
+      "line": 1013,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=17)"
+    },
+    {
+      "file": "./agentops/loop/legion-backlog.yaml.bak-20261107_sanitize",
+      "line": 1015,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=17)"
+    },
+    {
+      "file": "./agentops/loop/legion-backlog.yaml.bak-20261107_sanitize",
+      "line": 1027,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=17)"
+    },
+    {
+      "file": "./agentops/loop/legion-backlog.yaml.bak-20261107_sanitize",
+      "line": 1629,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=16)"
+    },
+    {
+      "file": "./agentops/loop/legion-backlog.yaml.bak-20261107_sanitize",
+      "line": 1902,
+      "rule": "local-username",
+      "masked": "xi*** (len=9)"
+    },
+    {
+      "file": "./agentops/loop/legion-backlog.yaml.bak-20261107_sanitize",
+      "line": 1902,
+      "rule": "local-home-path",
+      "masked": "/h*** (len=16)"
+    },
+    {
+      "file": "./agentops/memory/lessons.candidate.yaml",
+      "line": 56,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=17)"
+    },
+    {
+      "file": "./agentops/runs/FC-74/privacy_scan_full.json",
+      "line": 2,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=17)"
+    },
+    {
+      "file": "./agentops/runs/FC-74/secrets_scan.json",
+      "line": 2,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=17)"
+    },
+    {
+      "file": "./data/logs/team/orders/VT-06.md",
+      "line": 11,
+      "rule": "workspace-abs-path",
+      "masked": "/t*** (len=16)"
+    }
+  ]
+}
