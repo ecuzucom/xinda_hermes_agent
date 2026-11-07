@@ -58,7 +58,7 @@
 | `risk_level` | `auto/confirm/human` | 这次改动的不可逆程度 | 决定机器有没有资格自动合 |
 | `owner` | string | 谁对这张卡负责（角色名，见 04） | 没有 owner 的卡等于没人对被驳回负责 |
 | `approval` | string | 签字口径 | `human` 级卡此项为空直接校验失败（见 §5） |
-| `priority` | int 0..9 | 数字越大越急（两侧 `plan.select_next` 都按降序取卡） | 见 §4 的依赖约束；方向由 `test_priority_direction_docs_templates_and_code_agree` 钉住 |
+| `priority` | 域见 §4.1（两方言不同尺） | 数字越大越急（两侧 `plan.select_next` 都按降序取卡） | 见 §4 的依赖约束；方向由 `test_priority_direction_docs_templates_and_code_agree` 钉住，**域**由 §4.1 的表与 `test_priority_domain_table_matches_both_dialect_schemas` 钉住 |
 | `depends_on` | array | 前置卡 id | 前置未 done 就不许开工；引用不存在的 id 报错；成环报错 |
 | `inputs` | array ≥1 | 开工前要读的东西（只读） | 缺这条 agent 会自己去满仓库翻，容易碰到凭据 |
 | `constraints` | array ≥1 | 禁止事项 + 只能做的事 | 白名单动作枚举（见 03-R3），不写"别乱改" |
@@ -113,6 +113,33 @@ backlog → planned → in_progress → review → done
 上百张卡的取卡顺序静默反转。三方对齐由
 `tests/test_doc_facts.py::test_priority_direction_docs_templates_and_code_agree` 钉住，
 任何一头单独回退即判红（框架卡 `FC-12`）。
+
+### 4.1 两个方言各自的优先级域（FR-P1 唯一真源）
+
+方向之外还有**尺子**：两侧 schema 放行的整数区间从来不是同一个域，
+§4 那句「越大越急」只说方向、不说量纲。真源就是下表，字段表（§1）与模板注释都指到这里，
+不再各自写一遍数字。
+
+| 方言 | schema 文件 | 优先级域 | 现网实测取值 | 派单侧口径 |
+|---|---|---|---|---|
+| v2 中枢 | `schemas/backlog.json` | `0..9` | 首批卡按 9/5/1 三档 | 直接作为卡面急迫度 |
+| v1 战役 | `agentops/schemas/backlog.json` | `0..100` | 20..97（台账按 100/95/90/85 递减排） | 同上，但**不许当成 0..9 读** |
+| hermes 看板 | `tasks.priority`（看板库，不是卡库） | `0/1/2` | 全厂四张板只用这三档 | 卡面值先经 `hermes_dispatch.cli.card_priority_tier` 压档再透传 |
+
+三条必须一起成立的推论：
+
+1. **同一数字在两方言不是同一急迫度**。v1 的 5 与 v2 的 5 谁更急没有答案，所以跨方言
+   比较优先级是未定义行为；要对比就先按 §2 的升级路径补齐成同一方言。
+2. **映射只声明同方言内单调**。`card_priority_tier` 把 0..9 原样看、10..100 去掉末位
+   量级（50→5、97→9），再压三档；于是 v1 的 10..39 压出来比 v2 的 5..9 低一档 ——
+   这是上面那条域不一致的直接后果，用例把它写成名而不是藏起来。
+3. **看板那一侧不是「卡的优先级」，是取卡顺序的 tiebreaker**。卡面写 90 的卡到了看板上
+   是 2 档，与 `18` §0 那条「急迫度也是声明」同一形状：观察面必须把声明与看板读数并排
+   给出，不一致单列漂移，不许自动仲裁改写。
+
+收拢两侧 schema 的界（比如把 v2 也放到 0..100）会静默改变已入库卡的相对取卡顺序，
+属行为变更，落在人类档；本表只把现状钉准，供派单与观察面对账。
+机判：`tests/test_doc_facts.py::test_priority_domain_table_matches_both_dialect_schemas`。
 
 ## 5. `risk_level` 三档
 

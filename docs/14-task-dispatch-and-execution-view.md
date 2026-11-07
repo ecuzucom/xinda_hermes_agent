@@ -1,0 +1,115 @@
+# 14 任务卡下发与执行情况查看（需求）
+
+> 规范层。回答两个问题：**任务卡怎么被安全地下发**（FR-D 组），以及
+> **下发之后执行情况怎么看、看到什么才算数**（FR-V 组）。
+> 门禁规则原文在 `03-gate-rules.md`，角色枚举在 `04-legion-roles.md`，
+> 卡字段语义在 `02-card-schema.md`——本文只引用，不另立第二真源。
+
+## 1. 立项背景（两条实测事实）
+
+1. **状态是声明、run 是事实**。2026-11-06 实测 inspect-robot-ws 板 36 张卡：
+   15 张已闭环（`tasks.status` 为 done/archived）里 5 张最后一次
+   `task_runs.outcome` 是 `timed_out`/`crashed`/`reclaimed`——按状态口径
+   「已归档」，按运行口径**没跑成**。查看面若只译 `status`，就会把失败数进产出。
+2. **下发通道不在版本控制里**。此前每次派单都走各下游项目仓内的
+   `host/hermes_kanban_submit.sh`（OpenClaw exec 白名单入口），本仓没有可复用的
+   实现：五个项目的 wrapper 各自演化，参数上限、审计形状、assignee 白名单
+   没有对账基准。本需求把「下发」的**规范**收进本仓，并给出仓内实现。
+
+## 2. 需求
+
+### FR-D 任务卡下发（实现：`hermes_dispatch/cli.py`，入口 `python3 -m hermes_dispatch submit`）
+
+| 编号 | 需求 | 判据 |
+|---|---|---|
+| FR-D1 | 只暴露三类动作：**建卡**（`create`）、**生命周期控制**（一张固定动词白名单，逐条映射到看板既有的子命令）、**改卡**（`edit`/`set-model`）；不代理 chat/exec/dispatch/daemon/gc/repair 等其它 hermes 子命令 | 代码里出现的外部命令仅限 `create`、`promote`、`schedule`、`block`、`unblock`、`reclaim`、`archive`、`complete`、`reassign`、`edit`、`set-model`（`CONTROL_VERBS` 是唯一白名单表）；`--rm` 一个都不出现 |
+| FR-D2 | 参数白名单：assignee ∈ `coordinator/architect/engineer/reviewer/documenter`（`04-legion-roles.md` 的五个同名 profile）；title 非空、单行、不以 `-` 开头、≤200 字节；`--created-by` 非空、单行、不以 `-` 开头、≤64 字节（它同样落进卡片与单行台账）；正文 ≤16KB；`--max-runtime` ∈ 60..7200 秒（默认 900）；`--max-retries` ∈ 1..5（默认 2） | 任一越界 → stderr 打 `REFUSED: …`、退出码 2，不产生卡片 |
+| FR-D3 | 看板必须真实存在：`--board` 的 slug 要能在 `HERMES_HOME/kanban/boards/` 下盘点到，未知即 REFUSED 并列出可用 slug | 防「派到不存在的板、卡静默蒸发」 |
+| FR-D4 | 不拼 shell：外部命令一律 subprocess 列表参数；正文经临时文件以 `--body-file` 传递，不进命令串 | 审计与代码走查均可复核 |
+| FR-D5 | `--dry-run` 只打印将执行的命令，不创建卡 | 退出码 0，审计行记 `dry_run: true` |
+| FR-D6 | 全量审计：每次调用（含被 REFUSED 的，**也含 argparse 层拒参数**）追加一行 JSONL，字段含 board/assignee/title/runtime/retries/正文长度与 sha256 前 12 位/task_id/rc；解析不出来的字段留空并记 `stage: parse`；**不记正文内容** | 默认落 `HERMES_HOME/logs/hermes_dispatch_audit.jsonl`，`HERMES_DISPATCH_AUDIT` 可覆盖 |
+| FR-D7 | 成功下发后回显 `SUBMITTED task=<id>` 与 `TRACK: …` 跟踪指引 | task id 取自 hermes `--json` 输出，解析不到按失败处理 |
+| FR-D8 | 启动面认得**四种工作树形态**：`scratch`、`worktree`、`worktree:<path>`、`dir:<path>`，外加 `--branch`（只与 worktree 形态搭配）与 `--project`（id 或 slug）；**缺省工作树位不变**（仍是看板 `default_workdir`，改缺省属行为变更，见 `18` §6） | 四种形态原样透传给 `create --workspace`；未知形态、多行值、形似选项的值 → REFUSED、退出码 2、不建卡；`--branch` 配 `dir:`/`scratch` 即拒 |
+| FR-D9 | 卡面急迫度带到看板：`--priority` 收 0..100，按 `18` §0 复算的看板实测档压成 tiebreaker 再透传；**带没带、带成几档必须回显**，静默丢即违规（本条与 `18` FR-P3 同一条需求，编号在此登记以免漂走） | 高/中/低三档各复算一次（90→2、50→1、10→0）；未给 `--priority` 时 argv 里不出现该 flag 且回显「未指定」；越界值 REFUSED |
+| FR-D10 | 生命周期控制走**固定动词白名单**：`start/pause/block/resume/release/stop/finish/move` 逐条映射到看板既有子命令，按上游各自的参数形状拼 argv；每个动词都要 `--task`，理由单行 ≤200 字节并落审计 | 白名单外的动词（含 `dispatch`/`daemon`）parse 层即拒；单卡动词收到多张 → REFUSED；`stop` 只归档，`--rm` 在本包一个都不出现 |
+| FR-D11 | 卡面调整：`edit` 改标题/正文/急迫度/结果/摘要，钉模型走 `set-model`，两条命令一次调用发出；沿用 FR-D9 的同一映射 | 一个字段都没给 → REFUSED；回显 `ADJUSTED task=… fields=…` 并落一行 `stage: adjust` 审计 |
+
+### FR-V 执行情况查看（实现：`hermes_board/kanban.py` + `scripts/verify_card_execution.py` + `python3 -m hermes_dispatch status`）
+
+| 编号 | 需求 | 判据 |
+|---|---|---|
+| FR-V1 | 看板级快照只读呈现：状态计数、统筹卡→分派归属（结构链优先、无链退回时间窗并如实标注）、执行中/受阻/停滞/超预算 | `hermes_board` CLI `kanban` 子命令与 Web 看板 |
+| FR-V2 | **声明与事实两列并排**：`tasks.status` 与最后一次 `task_runs.outcome` 同时可见；done/archived 且末次 outcome ≠ `completed` 的卡单列 `closed_unfinished`，不得计入产出 | `kanban.RUN_SUCCESS` 为唯一「跑完」判据；Web 与文本渲染均单独播报 |
+| FR-V3 | 逐卡四层取证：状态层（status/completed_at）、运行层（末次 run 的 outcome/error/summary）、交付层（result/附件/评论）、预算层（attempt 时钟 vs max_runtime + 心跳）；漂移卡（如 `archived_unfinished`、`done_outcome_mismatch`）逐张列出 | `python3 scripts/verify_card_execution.py`，有漂移即退出码 1 |
+| FR-V4 | 单卡直查：派单方拿到 task id 后不必刷全板，可按卡读观察卡 | `python3 -m hermes_dispatch status --board <slug> --card <id>` |
+| FR-V5 | 监听只在变化时打印：轮询指纹只含绝对量（状态/事件时刻/心跳/失败计数），不含每次都会动的派生值 | `hermes_board` CLI `kanban --watch N` |
+| FR-V6 | 查看面全程只读：连接一律 `mode=ro`，不建库、不落 -wal/-shm；默认不外带 result/summary 正文 | 上表三个入口共用同一约束 |
+
+## 3. 接口与退出码
+
+```
+python3 -m hermes_dispatch submit --board <slug> --assignee <role> --title <text> \
+        [--body <text> | --body-file <path>] \
+        [--workspace scratch | worktree | worktree:<path> | dir:<path>] \
+        [--branch <git-ref>] [--project <id|slug>] [--priority 0..100] \
+        [--parent <task-id>]… \
+        [--max-runtime N] [--max-retries N] [--created-by <client>] [--timeout N] [--dry-run]
+
+python3 -m hermes_dispatch control --board <slug> <verb> --task <id> [--task <id>]… \
+        [--reason <text>] [--assignee <profile>] \
+        [--block-kind capability|dependency|needs_input|transient] \
+        [--result <text>] [--summary <text>] [--created-by <client>] [--timeout N] [--dry-run]
+#   verb ∈ start pause block resume release stop finish move
+
+python3 -m hermes_dispatch adjust --board <slug> --task <id> \
+        [--title <text>] [--body <text> | --body-file <path>] [--priority 0..100] \
+        [--result <text>] [--summary <text>] [--model <name>] [--provider <name>] \
+        [--created-by <client>] [--timeout N] [--dry-run]
+
+python3 -m hermes_dispatch status [--board <slug>] [--card <id>] [--json] [--full-paths]
+```
+
+- submit：0 成功（或 dry-run）· 2 被参数/白名单拒绝（argparse 层缺参、非整数、未知选项同样
+  打 `REFUSED:` 并落审计，不再倒 usage）· 1 找不到 hermes 可执行
+  或创建失败 · 其余透传 hermes 退出码。
+- control / adjust：0 成功（或 dry-run）· 2 被白名单/参数拒绝 · 其余透传 hermes 退出码；
+  两者与 submit 同一张审计，`stage` 分别记 `control`/`adjust`，动词与 task id 逐条留痕。
+- status：0 查到 · 1 卡/板不存在。
+- `--workspace` 缺省时沿用看板 `default_workdir` 的 `dir:` 形态（**缺省位未改**）；
+  `--branch` 只与 `worktree`/`worktree:<path>` 搭配，`--project` 与工作树形态无关但须显式给出。
+- `--priority` 的落点是看板 tiebreaker（实测 0/1/2 三档），映射唯一实现位在
+  `hermes_dispatch.cli.card_priority_tier`；回显必须说明带没带、带成几档（FR-D9）。
+- `--full-paths` 只影响工作树读数的**出法**（末段 ↔ 全路径），默认不外带本机绝对前缀
+  （隐私判据见 `18` §1 FR-W5，本页不重述）。
+- hermes 可执行定位顺序：`HERMES_DISPATCH_BIN` → PATH → `~/.nvm/versions/node/*/bin/hermes`。
+
+## 4. 验收（机判）
+
+- `tests/test_hermes_dispatch.py`：FR-D1..D7 的 REFUSED/dry-run/审计/回显路径，
+  FR-D8 的四种工作树形态与 `--branch`/`--project` 配对、FR-D9 的三档映射与「未指定/未透传」
+  两条打话、FR-D10 的动词白名单与参数形状（含 `stop` 不出 `--rm`）、FR-D11 的
+  `edit`+`set-model` 两条命令，及 FR-V4 单卡直查（含 `closed_unfinished` 可见）。
+- `tests/test_worktree_readings.py`：FR-W1..W5 的读数、缺列容错、只读边界与隐私默认位。
+- `tests/test_kanban_watch.py`：FR-V2「归档≠跑成」单列与播报。
+- `tests/test_board_readonly.py`：FR-V2 的 outcome 标签单一真源（走 `/api/filters`）。
+- `tests/test_doc_facts.py`：FR-V2/V3 引用的两个脚本存在、§3 承诺的每条 flag 真被 parser
+  声明（`hermes_dispatch` 已入本仓入口白名单，写实现而没有的 flag 就是红）、
+  `02` §4.1 的优先级域与两个方言 schema 的界对账。
+- `tests/test_verify_card_execution.py`：FR-V3 四层判定与只读边界。
+
+## 5. 边界（不做什么）
+
+- **不替换下游 wrapper**：OpenClaw 侧 exec 白名单入口仍是各项目
+  `host/hermes_kanban_submit.sh`；本包是本仓的通用实现与规范真源，两边收敛
+  属后续卡，不在本需求内。
+- **不直写看板库**：建卡只经 `hermes kanban create`，控制与调整只经表中所列的生命周期
+  子命令；查看只经 `mode=ro`。
+- **不暴露不可逆动作**：`archive --rm`、`gc`、`repair`、`dispatch`/`daemon` 一类
+  不从本包出现——物理删除与派单器启停属人类档（`03` 的 `risk_level: human` 口径）。
+- **不改派单缺省工作树位**：`scratch` ↔ 看板 `default_workdir` 的取舍是行为变更，
+  与并发配额互相影响，落在 `18` §6 的人类档，本包只把四种形态做成可显式指定。
+- **不自动仲裁**：FR-D9 的映射只做透传与回显，`status` 的急迫度漂移、工作树读数的
+  「读不到」都只判红与说清，不代人类改写卡面或看板值。
+- **不碰凭据**：本包不读取、不记录任何密钥；审计正文只存长度与哈希。
+- 本状态机（todo/ready/running/blocked/done/archived）与 `hermes_board`
+  九态会话口径**互不并入**（FC-23），下发/查看都只作用在看板这一套。

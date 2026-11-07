@@ -249,6 +249,28 @@ def test_state_labels_have_one_truth_source(httpd):
         assert label not in INDEX_HTML, f"态名「{label}」被硬编码进前端了"
 
 
+def test_run_outcome_labels_also_come_from_the_api(httpd):
+    """「运行事实」那一层的中文标签同样只有一份：走 /api/filters，前端不许自抄。
+
+    动机是 2026-11-06 的实测：15 张闭环卡里 5 张 status=archived 而最后一次
+    task_runs.outcome 是 timed_out/crashed/reclaimed。界面若把 archived 一律译成
+    「已归档」就看不出这批只是收档、不是产出，所以 outcome 必须与 status 并列可见，
+    且它的取值集合要跟 kanban.RUN_SUCCESS 那条判据对齐。
+    """
+    from hermes_board import kanban
+    _, body = _req(httpd, "GET", "/api/filters")
+    outcomes = json.loads(body)["labels"]["run_outcome"]
+    assert kanban.RUN_SUCCESS in outcomes                     # 唯一算跑完的那档
+    assert {"timed_out", "crashed", "reclaimed"} <= set(outcomes)  # 实测踩到的三档失败
+    assert outcomes[kanban.RUN_SUCCESS] == "跑完"
+    for label in ("被回收", "起进程失败"):                     # 不会被自然语言误伤的词
+        assert label in outcomes.values()
+        assert label not in INDEX_HTML, f"outcome 标签「{label}」被硬编码进前端了"
+    # 声明与事实两张口径都要在界面上出现
+    assert "closed_unfinished" in INDEX_HTML and "last_run_outcome" in INDEX_HTML
+    assert "归档≠完成" in INDEX_HTML
+
+
 def test_index_html_keeps_the_two_clocks_apart():
     """统筹卡的预算条只认 attempt 时钟，总龄必须另起一层（FC-36）。
 

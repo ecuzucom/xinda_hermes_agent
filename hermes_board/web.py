@@ -38,6 +38,20 @@ LABELS = {
         "orchestration": "统筹", "environment": "环境", "security": "安全/权限",
         "resource": "资源",
     },
+    # hermes 看板 task_runs.outcome 的字面值。这一层是「运行事实」，与
+    # board_status（卡的声明）分开设：archived 配上 timed_out 才是真相，
+    # 只看 status 会把没跑成的卡数进产出里。
+    "run_outcome": {
+        "completed": "跑完", "blocked": "受阻", "crashed": "崩溃",
+        "timed_out": "超时", "spawn_failed": "起进程失败", "gave_up": "放弃",
+        "reclaimed": "被回收", "failed": "失败",
+    },
+    # hermes 看板 tasks.workspace_kind 的字面值：这张卡的写入面在哪（FR-W1/FR-W2）。
+    # unknown 不等于 scratch——老库没这一列时也要能被读成「读不到」，不许凭空归类。
+    "workspace_kind": {
+        "scratch": "临时工作树", "worktree": "git 工作树", "dir": "既有目录",
+        "unknown": "无该读数",
+    },
 }
 
 
@@ -886,11 +900,40 @@ function budget(c){
       <span>${over?'⚠ 超预算':pct(Math.min(at/lim,1))}</span></div>
     <div class="total">总龄 ${secs(c.total_elapsed_seconds)}${
       c.heartbeat_age_seconds!=null?` · 心跳 ${secs(c.heartbeat_age_seconds)}前`:''}</div></div>`;}
+function runOutcome(code){if(!code)return '读不到';
+  const zh=L.run_outcome&&L.run_outcome[code];
+  return zh?`${zh}（${esc(code)}）`:esc(code);}
+function wsKind(code){const k=code||'unknown';
+  const zh=L.workspace_kind&&L.workspace_kind[k];
+  return zh?zh:esc(k);}
+function wsCounts(b){return (b&&b.workspace_counts)||{};}
+function wsPills(b){
+  // FR-W2：与文本面 render() 读同一个 workspace_counts，两处不许各算一份
+  const c=wsCounts(b), ks=Object.keys(c);
+  const pills=ks.map(k=>`<span class="pill" data-tip="workspace_kind=${esc(k)}">`
+    +`${esc(wsKind(k))} ${num(c[k])}</span>`).join('');
+  const miss=(b.workspace_columns_missing||[]);
+  return pills+(miss.length?`<span class="pill hi" data-tip="看板库缺这些列，读数留空而非判 0">`
+    +`工作树读数不全 ${miss.length} 列</span>`:'');}
+function wsChip(c){
+  // FR-W1/W5：写入面在哪要说出来，但默认不外带本机绝对前缀——path 只有末段，
+  // workspace_path_trimmed 为真时如实标注「前缀已裁」，要全路径走 CLI 的 --full-paths。
+  if(!c.workspace_kind)return '';
+  let t=wsKind(c.workspace_kind);
+  const bits=[];
+  if(c.workspace_path)bits.push('…/'+esc(c.workspace_path));
+  if(c.branch_name)bits.push('分支 '+esc(c.branch_name));
+  if(c.project_id)bits.push('项目 '+esc(c.project_id));
+  return `<span class="pill" data-tip="workspace_kind=${esc(c.workspace_kind)}&#10;`
+    +`路径只出末段（前缀已裁）· 全路径需 CLI --full-paths">工作树 ${esc(t)}`
+    +(bits.length?` · ${bits.join(' · ')}`:'')+`</span>`;}
 function kflag(c){const f=[];
   if(c.stalled)f.push('<span class="pill hi">⚠ 停滞</span>');
   if(c.overrun)f.push('<span class="pill hi">⚠ 超预算</span>');
   if(c.unmeasured)f.push('<span class="pill md">时钟不可读</span>');
   if(!c.has_result&&c.status==='done')f.push('<span class="pill">无结果摘要</span>');
+  // 归档/完成 ≠ 跑成：末次 run 的 outcome 才是事实，两个口径必须同时可见
+  if(c.closed_unfinished)f.push(`<span class="pill hi" data-tip="tasks.status=${esc(c.status)} 是声明&#10;最后一次 task_runs.outcome=${runOutcome(c.last_run_outcome)} 是事实&#10;这批卡不许计入产出">⚠ 未跑成 · 末次 ${runOutcome(c.last_run_outcome)}</span>`);
   return f.length?`<div class="flags">${f.join('')}</div>`:'';}
 function krow(c,attr){const bs=L.board_status[c.status]?'':'hi';
   return `<div class="kcard" ${attr||''}>
@@ -899,6 +942,8 @@ function krow(c,attr){const bs=L.board_status[c.status]?'':'hi';
       <span class="pill">${esc(c.assignee||'')}</span>
       <span class="t" title="${esc(c.title)}">${esc(c.title||'')}</span>
       <span class="meta">${c.last_event?`最近 ${esc(c.last_event)} ${esc(epochTs(c.last_event_at))}`:''}</span>
+      ${wsChip(c)}
+      ${c.status==='running'&&c.worker_pid!=null?`<span class="pill" data-tip="worker 事实只做展示：停滞/超预算仍按 attempt 时钟与心跳算，不依赖 pid（pid 号在重启后可能被别的进程复用）">pid ${esc(String(c.worker_pid))}</span>`:''}
       ${kflag(c)}</div>${budget(c)}
     ${c.block_reason?`<div class="meta" style="grid-column:1/-1;color:var(--status-warn)">${esc(c.block_reason.slice(0,160))}</div>`:''}</div>`;}
 function renderKanban(){
@@ -912,12 +957,16 @@ function renderKanban(){
   if(sel.options.length<2)sel.innerHTML='<option value="">全部看板</option>'+
     boards.map(b=>`<option value="${esc(b.slug)}">${esc(b.name||b.slug)}</option>`).join('');
   $('#nKanban').textContent=boards.reduce((a,b)=>a+((b.running||[]).length),0)||'';
-  let total=0,run=0,stall=0;
+  let total=0,run=0,stall=0,unfinished=0,wt=0,scr=0,dirn=0;
   el.innerHTML=boards.map(b=>{
     if(b.error)return `<div class="board"><header><h3>${esc(b.slug)}</h3></header>
       <div class="err" style="margin:var(--sp-3)">看板库读不到：${esc(b.error)}</div></div>`;
     total+=b.cards_total||0;run+=(b.running||[]).length;
     stall+=(b.stalled||[]).length;
+    const wc=wsCounts(b);
+    wt+=wc.worktree||0;scr+=wc.scratch||0;dirn+=wc.dir||0;
+    const unfin=(b.closed_unfinished||[]);
+    unfinished+=unfin.length;
     const disp=(b.dispatches||[]).map(d=>{
       const o=d.orchestrator;
       return `<div class="orch"><div class="ttl">
@@ -933,23 +982,38 @@ function renderKanban(){
     return `<div class="board"><header>
       <h3>${esc(b.name||b.slug)}</h3><span class="path">${esc(b.slug)}</span>
       <span class="pill">卡 ${num(b.cards_total)}</span>
-      <span class="pill ${run?'md':''}">执行中 ${(b.running||[]).length}</span>
+      <span class="pill ${(b.running||[]).length?'md':''}">执行中 ${(b.running||[]).length}</span>
       <span class="pill">就绪 ${(b.queued||[]).length}</span>
       <span class="pill ${((b.blocked||[]).length)?'hi':''}">受阻 ${(b.blocked||[]).length}</span>
       <span class="pill ${(b.stalled||[]).length?'hi':''}">需盯 ${(b.stalled||[]).length}</span>
+      <span class="pill ${unfin.length?'hi':''}" data-tip="状态是 done/archived，但最后一次 task_runs.outcome 不是 completed">闭环未跑成 ${unfin.length}</span>
+      ${wsPills(b)}
       <span class="path" data-tip="结构链实测：creator_task_id ${b.link_evidence?b.link_evidence.created_with_creator_task_id:0} 条 · task_links ${b.link_evidence?b.link_evidence.task_links:0} 行；其余按开卡时间窗推断并如实标注">归属证据 ${b.link_evidence?b.link_evidence.created_with_creator_task_id:0}+${b.link_evidence?b.link_evidence.task_links:0}</span>
       </header>
       ${(b.stalled||[]).length?`<div class="basis" style="margin:var(--sp-3);border-left-color:var(--status-danger)">
         <span class="danger">⚠</span><span>需盯的卡：${(b.stalled||[]).map(c=>esc(c.id)).join('、')}</span>
         <span class="muted">「超预算」按<b>本次尝试</b>算，不是总龄——先核 attempt 再决定要不要 kill。</span></div>`:''}
+      ${unfin.length?`<div class="basis" style="margin:var(--sp-3);border-left-color:var(--status-warn)">
+        <span class="danger">⚠</span><span><b>闭环未跑成 ${unfin.length} 张</b>：
+        ${unfin.map(c=>esc(c.id)).join('、')}</span>
+        <span class="muted">这些卡 <code>tasks.status</code> 已是 done/archived，可最后一次
+        <code>task_runs.outcome</code> 分别是 ${[...new Set(unfin.map(c=>runOutcome(c.last_run_outcome)))].join(' / ')}——
+        <b>归档≠完成，别把它们数进产出</b>。逐张核对：<code>python3 scripts/verify_card_execution.py --board ${esc(b.slug)}</code></span></div>`:''}
+      ${(b.worktree_cards||[]).length?`<div class="basis" style="margin:var(--sp-3)">
+        <span class="dim">⌥</span><span><b>git 工作树卡 ${b.worktree_cards.length} 张</b>：
+        ${b.worktree_cards.map(c=>esc(c.id)+(c.branch_name?' @'+esc(c.branch_name):'')).join('、')}</span>
+        <span class="muted">分支名就是这张卡的写入面；判产出前先核对它是否已合回主分支。</span></div>`:''}
       ${disp}
       ${orphan.length?`<div class="orch"><div class="ttl"><b class="dim">无归属链的执行中卡片</b>
         <span class="dim">（不冒充分派，只如实列出）</span></div>
         <div class="cards">${orphan.map(c=>krow(c,`data-board-card="${esc(c.id)}"`)).join('')}</div></div>`:''}
-      ${(b.terminal_recent||[]).length?`<div class="orch"><div class="ttl"><b class="dim">最近完成的卡</b></div>
+      ${(b.terminal_recent||[]).length?`<div class="orch"><div class="ttl"><b class="dim">最近闭环的卡（done/archived）</b>
+        <span class="dim">带「未跑成」标记的那几张只是收档，不是产出</span></div>
         <div class="cards">${b.terminal_recent.slice(-6).reverse().map(c=>krow(c,`data-board-card="${esc(c.id)}"`)).join('')}</div></div>`:''}
       </div>`;}).join('');
-  $('#kNote').textContent=`共 ${total} 张卡 · 执行中 ${run} · 需盯 ${stall} · 数据源为 hermes 看板库（mode=ro，与九态口径互不并入）`;
+  $('#kNote').textContent=`共 ${total} 张卡 · 执行中 ${run} · 需盯 ${stall} · 闭环未跑成 ${unfinished}`
+    +` · 工作树 临时${scr}/git${wt}/目录${dirn}`
+    +` · 数据源为 hermes 看板库（mode=ro，与九态口径互不并入）`;
   $('#nKanban').textContent=run?` ${run}`:'';}
 
 /* ── 抽屉：四链证据 + hash 深链 ──────────────────────────────── */
@@ -1097,7 +1161,8 @@ function live(msg){$('#live').textContent=msg;}
 async function loadFiltersOnce(){
   const r=await fetch('/api/filters');const d=await r.json();
   L={status:d.labels.status,kind:d.labels.kind,board_status:d.labels.board_status,
-     category:d.labels.category,kind_category:d.labels.kind_category};
+     category:d.labels.category,kind_category:d.labels.kind_category,
+     run_outcome:d.labels.run_outcome,workspace_kind:d.labels.workspace_kind};
   const fill=(id,vals,lab)=>{const sel=$('#'+id);const keep=sel.value;
     sel.innerHTML=`<option value="">${esc(sel.options[0].textContent)}</option>`+
       vals.map(v=>`<option value="${esc(v)}">${esc(lab?lab(v):v)}</option>`).join('');

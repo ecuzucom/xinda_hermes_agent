@@ -102,6 +102,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--json", action="store_true", help="输出结构化 JSON 而非文本")
     p.add_argument("--watch", type=int, default=0, metavar="SEC",
                    help="按 N 秒轮询，只在进度指纹变化时打印（Ctrl+C 退出）")
+    p.add_argument("--full-paths", action="store_true", dest="full_paths",
+                   help="工作树读数出全路径（默认只出末段，不外带本机绝对前缀）")
 
     args = ap.parse_args(argv)
 
@@ -119,7 +121,8 @@ def main(argv: list[str] | None = None) -> int:
             kanban_mod.watch(args.watch, lambda text: print(text, flush=True))
             return 0
         snaps = kanban_mod.snapshot_all(now=None, stall_minutes=args.stall_minutes,
-                                       hours=args.hours, slug=args.board)
+                                        hours=args.hours, slug=args.board,
+                                        full_paths=args.full_paths)
         print(_dumps(snaps) if args.json else kanban_mod.render(snaps))
         return 0
 

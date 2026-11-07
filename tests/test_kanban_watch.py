@@ -350,3 +350,47 @@ def test_cli_kanban_reads_env_home_and_needs_no_hub_db(tmp_path, monkeypatch, ca
     assert cli.main(["kanban", "--board", "no-such-board"]) == 0
     assert capsys.readouterr().out.strip() == "KANBAN_NO_BOARDS: 没有可读的看板库（HERMES_HOME 指对了吗）"
     assert not hub_db.exists()                     # kanban 子命令不得建中枢库
+
+
+def test_archived_is_not_the_same_as_finished(tmp_path):
+    """状态是声明、最后一次 run 是事实：archived 配上 timed_out/crashed 就是没跑成。
+
+    2026-11-06 实测 inspect-robot-ws 板 15 张闭环卡里 5 张是这个形状（含三张统筹卡），
+    只看 tasks.status 会把失败数进产出里，所以这一层必须单独成列、单独播报。
+    """
+    home = _make_board(tmp_path)
+    db = home / "kanban" / "boards" / "test-board" / "kanban.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE task_runs (id INTEGER PRIMARY KEY, task_id TEXT, "
+                 "status TEXT, outcome TEXT, started_at INTEGER, ended_at INTEGER, "
+                 "max_runtime_seconds INTEGER, summary TEXT, error TEXT)")
+    conn.execute(
+        f"INSERT INTO tasks ({_TASK_COLS}) VALUES "
+        "(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("t_arch_dead", "P0-2 只读诊断（跑挂了归档）", "body", "architect", "archived", 0,
+         "openclaw", NOW - 4000, NOW - 3900, NOW - 3000, "dir", "/tmp", None,
+         1200, None, 11, 2, None))
+    conn.executemany(
+        "INSERT INTO task_runs (id, task_id, status, outcome, started_at, ended_at, "
+        "max_runtime_seconds, summary, error) VALUES (?,?,?,?,?,?,?,?,?)",
+        [
+            # 收口卡：真跑完
+            (3, "t_old_done", "done", "completed", NOW - 4900, NOW - 3000, 5400, "已合入", None),
+            # 归档卡：最后一次 run 超时 ⇒ 归档≠完成
+            (11, "t_arch_dead", "timed_out", "timed_out", NOW - 3900, NOW - 3000, 1200,
+             None, "超预算被 kill"),
+        ])
+    conn.commit()
+    conn.close()
+
+    snap = _snapshot(home)
+    by = {c["id"]: c for c in snap["terminal_recent"]}
+    assert by["t_old_done"]["closed_unfinished"] is False
+    assert by["t_old_done"]["last_run_outcome"] == "completed"
+    assert by["t_arch_dead"]["closed_unfinished"] is True
+    assert by["t_arch_dead"]["last_run_outcome"] == "timed_out"
+    assert [c["id"] for c in snap["closed_unfinished"]] == ["t_arch_dead"]
+
+    text = kb.render([snap])
+    assert "闭环但未跑成：1 张" in text
+    assert "⚠未跑成（最后一次 run=timed_out）" in text

@@ -1842,3 +1842,273 @@ tasks:
     depends_on: []
     priority: 78
 
+  # ---- 2026-11-06 工作树 / 优先级 / 卡片集批次（需求真源 docs/18，基线读数见其 §0）----
+  - id: FC-59
+    objective: 看板把「卡跑在哪个工作树」说出来（FR-W1/W2/W4）——观察卡渲染 workspace_kind、workspace_path、branch_name、project_id，scratch 与 dir 分面单列播报，老库缺列留空并报读不到
+    inputs:
+      - "复算 `grep -c workspace hermes_board/kanban.py` = 0（本轮实测），而看板库 tasks 表实有 workspace_kind/workspace_path/branch_name/project_id/worker_pid 五列（PRAGMA table_info 读数）"
+      - "现网规模：inspect-robot-ws 板 62 张卡为 dir 35 / scratch 27；xinda-zy 22 张为 dir 16 / scratch 6；yiye-main 4 张全 dir（本轮 GROUP BY 实测）"
+      - "两张时钟口径已由既有裁定定死在 `hermes_board/kanban.py`，本卡只加读数、不重算时钟"
+    constraints:
+      - "不改 stalled/overrun/unmeasured 的计算式；worker_pid 只做并排展示，绝不参与僵死判定"
+      - "只读边界不外扩：沿用 mode=ro，跑完板目录零新文件（与查看面 FR-V6 同一判据形状）"
+      - "缺列一律留空报读不到，不许抛异常、不许拖垮整张快照（与末次 run 那一维同姿势）"
+    acceptance:
+      - "当渲染一张 scratch 卡时，则输出必须含其 workspace_kind 与路径末段，且文本、Web、kpi 三处的 scratch 计数当场相等"
+      - "若看板库被裁掉 workspace_path 列，则快照仍出数且该维度报读不到（用例须覆盖缺列形态）"
+      - "牙齿用例：把 workspace_kind 写死成 dir 的实现必须判红（空心断言比没断言更坏）"
+      - "`bash scripts/all_gate.sh` → ALL_GATE_OK"
+    evidence:
+      - "登记时未改实现；五列存在性与 62/22/4 张分布由本轮 PRAGMA 与 GROUP BY 实测得出，需求文本落 docs/18 §1"
+    risk_level: auto
+    owner: engineer
+    status: planned
+    approval: none
+    allowed_paths:
+      - hermes_board/
+      - tests/
+      - "docs/18-worktree-priority-and-card-sets.md"
+    depends_on: []
+    priority: 84
+  - id: FC-60
+    objective: 优先级取值域三处口径收拢成可对账（FR-P1）——规范层字段表、两份方言 schema、现网卡实际值三方对齐并上机判
+    inputs:
+      - "复算 `grep -n maximum schemas/backlog.json agentops/schemas/backlog.json`：入库 v2 面 `maximum: 9`、v1 面 `maximum: 100`；而 `docs/02-card-schema.md` 的字段表只有一行 `int 0..9`"
+      - "复算 `grep -ho 'priority: [0-9]*' agentops/loop/legion-backlog.yaml | sort -u | tail -3` 落在 20..100 档，证明 v1 卡实际不在 0..9 域内"
+      - "既有用例 `tests/test_doc_facts.py::test_priority_direction_docs_templates_and_code_agree` 只钉方向与依赖相容，**不钉取值域**——所以这处不一致至今没有门禁"
+    constraints:
+      - "不许改排序方向、不许改分母；那条既有用例必须继续绿，且不许被改写来迁就新域"
+      - "本卡只做「表与 schema 对齐」这一件事：要么字段表按方言分行写明两个域，要么两份 schema 收拢成同一档；不许顺手重排既有卡的 priority"
+    acceptance:
+      - "当字段表声明的域与任一方言 schema 的 minimum/maximum 不一致时，则新用例判红并点名是哪一方言、哪一行"
+      - "牙齿用例：把某方言 schema 的 maximum 改到低于现网任一卡值，用例必须判红，不得被 optional 字段位绕过"
+      - "`bash scripts/all_gate.sh` → ALL_GATE_OK"
+    evidence:
+      - "登记时未改实现与文档；三处读数由本轮 grep 实测得出，需求文本落 docs/18 §2"
+    risk_level: confirm
+    owner: architect
+    status: planned
+    approval: none
+    allowed_paths:
+      - docs/
+      - schemas/
+      - agentops/schemas/
+      - tests/
+    depends_on: []
+    priority: 92
+  - id: FC-61
+    objective: 工作树读数的隐私默认位与 pid 并排（FR-W5/W3）——默认渲染只出路径末段或相对形态，全路径需显式开关；worker_pid 与两张时钟并排但不参与判定
+    inputs:
+      - "复算 `grep -o 'workspace_path' /home/xindakeji/.hermes/kanban/boards/inspect-robot-ws/kanban.db | head -1` 命中，且该列现网存的是本机绝对路径（本轮读数里 dir 卡的 workdir 指向 /tools/workspace 下）"
+      - "本机纪律已把「凭据与本机可寻址信息不进对外面」写成规则；发布侧既有 `scripts/check_privacy.py` 是判据真源，本卡引用它、不重述其规则"
+    constraints:
+      - "不许把 scratch 工作树的内容读进看板：只报类型、路径末段与存在性"
+      - "默认位必须与显式开关分开：默认输出里不得出现本机 home 前缀"
+    acceptance:
+      - "当以默认参数渲染 inspect 板时，则任何输出行都不得含本机 home 前缀（用例引用发布侧既有判据的同一形态）"
+      - "若显式开启全路径开关，则路径可完整呈现且审计与文档同步写明该开关不外发"
+      - "`bash scripts/all_gate.sh` → ALL_GATE_OK"
+    evidence:
+      - "登记时未改实现；列存在性为本轮只读取数，需求文本落 docs/18 §1 FR-W3/W5"
+    risk_level: auto
+    owner: engineer
+    status: planned
+    approval: none
+    allowed_paths:
+      - hermes_board/
+      - tests/
+    depends_on:
+      - FC-59
+    priority: 78
+  - id: FC-62
+    objective: 卡面急迫度透传到派单并在看板并排可见（FR-P3/P4）——submit 带上优先级入参，映射须给实测依据；带不过去时显式拒绝或在回声中明写未透传，不许静默丢
+    inputs:
+      - "复算 `grep -c priority hermes_dispatch/cli.py` = 0（本轮实测），即本包从参数到命令串全程不带急迫度"
+      - "复算 `hermes kanban create --help` 的旗标清单含 `--priority`（文档串写着 Priority tiebreaker）与 `--parent`、`--branch`、`--workspace` 四形态"
+      - "看板侧取值域现网实测只用 0/1/2（inspect 板 DISTINCT priority 三档），与卡面 20..100 档不同尺，映射不许凭想象"
+    constraints:
+      - "映射档位必须由实测推导并在卡面写下推导过程；上游未文档化取值域时，先实测再落码"
+      - "并排读数只判红不改写：卡库 priority 与看板 priority 不一致时不许自动覆盖任一侧"
+      - "不改 docs/14 已承诺的白名单语义，新增位在其 §3 与本卡同步补写"
+    acceptance:
+      - "当卡面高优先与低优先各派一张卡时，则两者在看板上的急迫度读数差异可当场复算"
+      - "若急迫度无法透传，则命令必须拒绝或在回显中明写未透传（静默丢档判红）"
+      - "牙齿用例：把透传实现成恒投同一档，用例必须判红"
+      - "`bash scripts/all_gate.sh` → ALL_GATE_OK"
+    evidence:
+      - "登记时未改实现；hermes_dispatch 无 priority 位、上游旗标清单、看板三档取值均为本轮实测，需求文本落 docs/18 §2"
+    risk_level: confirm
+    owner: engineer
+    status: planned
+    approval: none
+    allowed_paths:
+      - hermes_dispatch/
+      - hermes_board/
+      - tests/
+      - "docs/14-task-dispatch-and-execution-view.md"
+      - "docs/18-worktree-priority-and-card-sets.md"
+    depends_on:
+      - FC-60
+    priority: 80
+  - id: FC-63
+    objective: 卡片集的形状裁定（FR-S0/S1/S2）——先裁定卡库要不要新增集合字段（候选 A）还是仅以既有父卡链在看板聚合（候选 B），裁定落规范层字段表与需求页同一句话
+    inputs:
+      - "复算 `grep -rn 'card_set|batch' schemas/backlog.json agentops/schemas/backlog.json` 命中 0（本轮实测），即卡库方言里没有任何集合概念"
+      - "结构链现网实测：inspect 板 task_links 24 条、created 事件带父任务 id 27 条；xinda 板 6/6；yiye 与本仓板 0/0——聚合所需的两条真实通道已在 `hermes_board/kanban.py` 使用"
+      - "本轮实测 tasks 表**没有** creator_task_id 列，父 id 活在 created 事件的 payload JSON 里；对外 README 里「5 张」那句是过期读数（现网 27 条），聚合实现不许照 README 的数字写"
+    constraints:
+      - "默认取 B 作只读视图；A 需人类裁定才动 schema，未裁定前任何实现卡不得把 A 当既成事实"
+      - "取 A 才写字段：两个方言 schema 同批改、必填位写明、`plan --check` 校验集 id 合法 / 同集 objective 不重复 / 跨集 depends_on 显式，三者各配一个红用例"
+      - "不在本卡引入第三个集合真源：台账镜像与战线人读视图只能追加，既有行不回改"
+    acceptance:
+      - "当裁定落定后，则需求页与本卡引用同一形状，字段表若仍写旧口径即判红"
+      - "若取 A，则三件事的校验用例齐备且牙齿用例覆盖「同集两张卡 objective 相同」"
+      - "`bash scripts/all_gate.sh` → ALL_GATE_OK"
+    evidence:
+      - "登记时未改实现与 schema；集合概念命中 0、两条结构链计数、父 id 实际存放位置均为本轮实测，需求文本落 docs/18 §3"
+    risk_level: human
+    owner: architect
+    status: planned
+    approval: pending_human
+    allowed_paths:
+      - docs/
+      - schemas/
+      - agentops/schemas/
+    depends_on:
+      - FC-60
+    priority: 74
+  - id: FC-64
+    objective: 看板卡片集只读分组视图（FR-G1/G2/G3）——按父卡聚合出批次合计，归属优先结构链、无链退回时间窗并标注 attribution，Web 与文本共用同一出数函数
+    inputs:
+      - "聚合所需两条通道现网实测：task_links 与 created 事件父 id（inspect 24/27、xinda 6/6、yiye 0/0），既有 `link_evidence` 已把两通道计数一起给出"
+      - "既有查看面已把「闭环但未跑成」单列（docs/14 的 FR-V2 口径），组视图合计可复用同一列判据"
+    constraints:
+      - "组内失败率不得并入单卡分母（既有并档裁定：分母会随排队长度漂移）"
+      - "无链的板必须如实显示 0 组，不许把无链卡错聚成一组"
+      - "只读：分组视图不写任何库、不改卡状态"
+    acceptance:
+      - "当渲染 inspect 板时，则组数与该板 link_evidence 实测计数当场可对账"
+      - "若同一份库分别经 Web 与文本渲染，则两处组数与组内合计逐项相等（用例断言两处调用同一函数）"
+      - "牙齿用例：把时间窗归属写成默认归属必须判红（结构链优先不得被倒置）"
+      - "`bash scripts/all_gate.sh` → ALL_GATE_OK"
+    evidence:
+      - "登记时未改实现；两通道计数与无链板形态为本轮实测，需求文本落 docs/18 §3"
+    risk_level: auto
+    owner: engineer
+    status: planned
+    approval: none
+    allowed_paths:
+      - hermes_board/
+      - tests/
+    depends_on:
+      - FC-59
+      - FC-63
+    priority: 66
+    note: "复杂档（>50 文件批量操作）不属本卡：只动 hermes_board/kanban.py 的聚合与 tests/；本地 ollama 档可直接承接。"
+  - id: FC-65
+    objective: 把对外与规范层的结构链/工作树读数改成当场可复算口径——README 的「creator_task_id 5 张」与 docs/18 §0 的 dir/scratch、worker_pid 计数一律按现网复算刷新，易漂量改为附复算命令
+    inputs:
+      - "本轮实测 `PYTHONPATH=. python3 -m hermes_board kanban --json`：inspect 板 link_evidence = task_links 24 / created_with_creator_task_id 27；README.md:164 写的是「5 张」"
+      - "本轮实测 inspect 板 `SELECT workspace_kind,COUNT(*) FROM tasks GROUP BY 1` = dir 37 / scratch 27（共 64 张）；docs/18 §0 记 dir 36 / 63 张"
+      - "本轮实测 `SELECT COUNT(worker_pid) FROM tasks` = 2 行非空；docs/18 §0 记 1"
+      - "复算命令本体：docs/18 §0 表格第三列那两条"
+    constraints:
+      - "只改读数与「读数会漂」的表述，不改任何规则、判据或代码行为"
+      - "不许把易漂的计数写死成不带复算命令的句子（教训 HC-02 口径）"
+      - "不新增第二处真源：docs/18 §0 是基线读数表，README 只引用同一口径"
+    acceptance:
+      - "当跑 `PYTHONPATH=. python3 -m hermes_board kanban --json` 时，则 README 与 docs/18 §0 引用的结构链计数与 `link_evidence` 读数逐项相等"
+      - "若某计数只在本机成立，则该句必须自带复算命令，否则判红"
+      - "`bash scripts/all_gate.sh` → ALL_GATE_OK"
+    evidence:
+      - "本轮三条实测（24/27、dir 37/scratch 27、worker_pid 2）与 README.md:164、docs/18 §0 的对照差异"
+    risk_level: auto
+    owner: documenter
+    status: backlog
+    approval: none
+    allowed_paths:
+      - README.md
+      - docs/18-worktree-priority-and-card-sets.md
+    depends_on:
+      - FC-59
+    priority: 72
+    note: "单文件级文档改动，本地 ollama 档可直接承接；不要外派 complex 档。"
+  - id: FC-66
+    objective: 补齐 coordinator/architect/documenter 三个与 owner 枚举同名的 hermes 工具面 profile，并把 docs/04 §1.1「缺 3 个」的读数一并接实
+    inputs:
+      - "本轮实测 `ls hermes_dispatch/profiles/` = engineer.yaml / readonly.yaml / reviewer.yaml（3 份）"
+      - "本轮实测 v1 schema 的 owner 枚举 5 值：`python3 -c \"import json;print(json.load(open('agentops/schemas/backlog.json'))['properties']['tasks']['items']['properties']['owner']['enum'])\"`"
+      - "docs/04 §1.1 现写「对齐的只有 2 个，缺 3 个同名 profile」；readonly.yaml 头注释自述它承担 coordinator/architect/documenter 三个角色的只读面"
+    constraints:
+      - "三份新 profile 的工具面只准从既有 readonly/engineer 两档派生，不许放宽任何能力（收窄是显式选择，放宽属人类档）"
+      - "不写凭据、不复制阈值：profile 只声明 include"
+      - "docs/04 §1.1 的缺口读数必须与本卡产出同一轮更新，不许文档先行"
+    acceptance:
+      - "当跑 `ls hermes_dispatch/profiles/` 时，则五个 owner 枚举值都有同名 profile"
+      - "若用例核对 docs/04 §1.1 的计数与实际 profile 文件数不等，则判红"
+      - "`bash scripts/all_gate.sh` → ALL_GATE_OK"
+    evidence:
+      - "本轮实测的 3 份 profile 与 5 值 owner 枚举之差（缺 coordinator/architect/documenter）"
+    risk_level: confirm
+    owner: engineer
+    status: backlog
+    approval: pending_review
+    allowed_paths:
+      - hermes_dispatch/profiles/
+      - docs/04-legion-roles.md
+      - tests/
+    depends_on: []
+    priority: 68
+    note: "三份 yaml + 一条对账用例，本地 ollama 档可直接承接；能力面变化需评审结论才合。"
+  - id: FC-67
+    objective: 把「规范页未入库时静默跳过」的面名对账用例改成显式 skip——入库 docs/14/docs/18 后判据真跑，未入库时不得伪装成通过
+    inputs:
+      - "本轮实测 `git status --short docs/14-task-dispatch-and-execution-view.md docs/18-worktree-priority-and-card-sets.md` = 两条 `??`（未入库）"
+      - "tests/test_doc_facts.py::test_worktree_reading_surfaces_are_named_in_the_specs 的两处判据都以「是否入库」为前置：未入库即 continue，用例绿但没有牙齿"
+    constraints:
+      - "只动 tests/，不改规范层文本，也不替本卡决定文档何时入库（入库属人类批准）"
+      - "不许用删判据的方式让用例变绿"
+    acceptance:
+      - "当规范页未入库时，则该用例报 skip 并报出原因，而不是 pass"
+      - "若规范页已入库，则 FR-W1 读数列、分面出数函数、隐私开关名三处逐一参与对账"
+      - "`bash scripts/all_gate.sh` → ALL_GATE_OK"
+    evidence:
+      - "本轮实测的两条 `??` 与用例两条 `continue` 前置的对照"
+    risk_level: auto
+    owner: engineer
+    status: backlog
+    approval: none
+    allowed_paths:
+      - tests/
+    depends_on:
+      - FC-59
+    priority: 70
+    note: "单文件用例改动，本地 ollama 档可直接承接。"
+  - id: FC-68
+    objective: 给看板运行中卡的 `worker_started_at` 找到可读时钟口径——先取证上游写入该串的实现在哪，再据实测把展示面从「如实留空」升级为可解释读数
+    inputs:
+      - "本轮实测 inspect 板 `SELECT worker_pid, worker_started_at FROM tasks WHERE worker_pid IS NOT NULL` 串形态为 `<会话id>:<序号>|<数字>`（例 `9b136d47-…:22|2785069`），不是纯时刻"
+      - "docs/18 §1.1 现口径：串形态读不成时刻时如实留空，且 pid 不进 `signature()`（不进监听指纹）"
+      - "FR-W3 的三条判据算式（stalled/overrun/unmeasured）仍只认 attempt 时钟 + 心跳（FC-36 口径）"
+    constraints:
+      - "解析依据必须来自上游实现的实测取证，不许凭串形状猜语义"
+      - "不改 attempt 时钟口径，僵死判定不得反过来依赖 pid"
+      - "`worker_started_at`/`worker_pid` 一律不进监听指纹 signature()"
+    acceptance:
+      - "当上游取证到位时，则展示面读数与取证结论同一口径，并在 docs/18 §1.1 留一句实测依据"
+      - "若取证不成立（上游语义无法确认），则维持留空并登记为 blocked，不许硬解析"
+      - "`bash scripts/all_gate.sh` → ALL_GATE_OK"
+    evidence:
+      - "本轮实测的两行 `worker_pid`/`worker_started_at` 原样落 agentops/runs/FC-68/"
+    risk_level: confirm
+    owner: engineer
+    status: backlog
+    approval: pending_review
+    allowed_paths:
+      - hermes_board/
+      - docs/18-worktree-priority-and-card-sets.md
+      - agentops/runs/FC-68/
+    depends_on:
+      - FC-61
+    priority: 64
+    note: "取证与展示面各一步、改动限于单文件，本地 ollama 档可直接承接；取证不成立就 blocked。"

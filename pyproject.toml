@@ -17,7 +17,8 @@ agentops-loop = "agentops_hub.loop:main"
 agentops-selfupdate = "agentops_hub.selfupdate:main"
 agentops-report = "agentops_hub.report:main"
 hermes-board = "hermes_board.cli:main"
+hermes-dispatch = "hermes_dispatch.cli:main"
 oagent = "oagent.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["agentops_hub*", "hermes_board*", "oagent*"]
+include = ["agentops_hub*", "hermes_board*", "hermes_dispatch*", "oagent*"]

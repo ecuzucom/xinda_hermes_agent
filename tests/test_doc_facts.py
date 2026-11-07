@@ -579,7 +579,8 @@ def test_markdown_tables_have_equal_columns():
 
 # ---------------------------------------------------------------- CLI 承诺面
 # 只有"本仓源码目录打头"的入口才参与断言：解析不到就是文档点错了入口名。
-_OWN_ENTRY_ROOTS = {"agentops_hub", "agentops", "hermes_board", "oagent",
+_OWN_ENTRY_ROOTS = {"agentops_hub", "agentops", "hermes_board", "hermes_dispatch",
+                    "oagent",
                     "scripts", "gate", "bin", "evals", "examples"}
 _CLI_CMD = re.compile(
     r"python3\s+(-m\s+[\w.]+|[\w./\-]+\.py)"
@@ -919,3 +920,76 @@ def test_priority_direction_docs_templates_and_code_agree():
                   for t in data["tasks"] for dep in t.get("depends_on", [])
                   if by_id.get(dep, 10 ** 6) <= by_id[t["id"]]]
         assert broken == [], "\n".join(broken)
+
+
+def test_priority_domain_table_matches_both_dialect_schemas():
+    r"""`priority` 的**域**只准有一处口径：`02` §4.1 的表，逐方言与 schema 的界对账。
+
+    动机是 §0 那处三处不一致（docs/18 FR-P1）：字段表曾单写 `int 0..9`，v1 方言
+    schema 放行 0..100，v1 现网卡真用 20..97。方向（越大越急）早有 FC-12 的用例钉住，
+    但**域**没有任何门禁在查——于是「按 0..9 写的卡」在 v1 里合法、在 v2 里违规，
+    同一个数字在两侧不是同一个急迫度，派单侧的映射就没有可对账的输入。
+
+    这条用例把三件事钉在一起：§4.1 声明的域 == 该方言 schema 的 `minimum`/`maximum`；
+    §4.1 的 tiebreaker 档 == 看板实测用的那一组（`0/1/2`，与 docs/18 §0 同一条复算）；
+    派单侧 `card_priority_tier` 的像 == §4.1 承诺的那三档。
+    """
+    import json
+
+    from hermes_dispatch.cli import BOARD_PRIORITY_TIERS, card_priority_tier
+
+    text = open(os.path.join(DOCS, "02-card-schema.md"), encoding="utf-8").read()
+    m = re.search(r"### 4\.1[^\n]*\n(.+?)\n## ", text, re.S)
+    assert m, "02-card-schema.md 缺 §4.1 的优先级域表——FR-P1 的唯一真源不在位"
+    block = m.group(1)
+    rows = re.findall(r"^\|\s*([^|]*?)\s*\|\s*`([^`]+\.json)`\s*\|\s*`(\d+)\.\.(\d+)`\s*\|",
+                      block, re.M)
+    assert len(rows) == 2, f"§4.1 应有两行方言各自的域，读到 {len(rows)} 行"
+
+    for _label, schema_rel, lo, hi in rows:
+        schema = json.load(open(os.path.join(WS, schema_rel), encoding="utf-8"))
+        bound = schema["properties"]["tasks"]["items"]["properties"]["priority"]
+        assert (bound.get("minimum"), bound.get("maximum")) == (int(lo), int(hi)), (
+            f"{schema_rel} 的 priority 界是 {bound.get('minimum')}.."
+            f"{bound.get('maximum')}，§4.1 却写 {lo}..{hi}——两侧又开始不同尺")
+        assert lo == "0", "§4.1 声明的下界必须与 schema 一致（今天两侧都是 0）"
+
+    tier_row = re.search(r"看板\s*\|[^|]*\|\s*`(\d)/(\d)/(\d+)`", block)
+    assert tier_row, "§4.1 缺看板 tiebreaker 那一行，映射的实测依据没有落点"
+    board_vals = {int(x) for x in tier_row.groups()}
+    assert board_vals == {t for _, t in BOARD_PRIORITY_TIERS}, (
+        f"§4.1 写的是 {sorted(board_vals)}，映射表给出 {sorted(t for _, t in BOARD_PRIORITY_TIERS)}")
+    # 映射的像必须恰好是那一组档，且只声明同方言内单调（跨方言是已知冲突）
+    assert {card_priority_tier(v) for v in range(0, 101)} == board_vals
+    for lo_, hi_ in ((0, 9), (10, 100)):
+        assert all(card_priority_tier(a) <= card_priority_tier(a + 1)
+                   for a in range(lo_, hi_)), f"{lo_}..{hi_} 段内映射不单调"
+
+
+def test_worktree_reading_surfaces_are_named_in_the_specs():
+    """工作树读数的出数面必须在规范层点名，代码改了文档没跟上就是红（HC-05 同族）。
+
+    docs/18 是本需求的判据真源；它未入库时本用例只核已入库的那几页，避免拿草稿
+    当基准。核三件事：观察层字段名、隐私默认位的开关名、分面计数的唯一出数函数。
+    """
+    from hermes_board import kanban
+
+    doc = ""
+    rel = "docs/18-worktree-priority-and-card-sets.md"
+    if rel in set(_tracked_markdown()):
+        doc = open(os.path.join(WS, rel), encoding="utf-8").read()
+        for field in kanban.WORKSPACE_COLUMNS:
+            assert field in doc, f"§1 FR-W1 点名的读数列 {field} 在规范层里找不到"
+        assert "workspace_counts" in doc or "分面统计" in doc
+
+    for name in ("--full-paths",):
+        rel14 = "docs/14-task-dispatch-and-execution-view.md"
+        if rel14 not in _tracked_text_set():    # 未入库的规范页不拿它当基准
+            continue
+        d14 = open(os.path.join(WS, rel14), encoding="utf-8").read()
+        assert name in d14, f"隐私开关 {name} 的实现有、规范层没写"
+
+
+def _tracked_text_set():
+    """已入库文本文件的仓内相对路径集合（规范层引用基准只认这些，草稿不算真源）。"""
+    return set(_tracked_markdown())

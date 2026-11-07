@@ -54,7 +54,9 @@ gate/                # 派单/合入门禁的脚本侧实现（规则原文在 d
 policies/ schemas/ templates/ examples/   # 机判策略、卡库 JSON Schema、脱敏模板、可跑样例战线
 registry.legion.yaml # 战线登记（入库真源，3 个 division）；projects.yaml 是本机接线，不入库
 scripts/             # 门禁与运维（all_gate / legion_check / legion_preflight / secret_scan / safe_commit）
-hermes_dispatch/     # profile ACL（engineer/reviewer/readonly 三档）。注意这里**没有** cron 模板：
+hermes_dispatch/     # 任务卡下发与执行情况查看（cli.py：submit 白名单校验+审计、status 只读观察卡；
+                     #   需求真源 docs/14-task-dispatch-and-execution-view.md）+ profile ACL
+                     #   （engineer/reviewer/readonly 三档）。注意这里**没有** cron 模板：
                      #   排程真值表在 docs/01_军团调度协议.md（记录层），配置模板在 scripts/hermes_config.example.yaml
 docs/                # 规范层 01~07 + 09-glossary + adr/；记录层 00_~10_（续号会涨，见 docs/README.md §1）
 ```
@@ -137,6 +139,25 @@ PYTHONPATH=. python3 -m hermes_board serve                 # 本地只读 Web �
 PYTHONPATH=. python3 -m hermes_board kanban                # 统筹卡分派与执行进度（读 hermes 看板库）
 PYTHONPATH=. python3 -m hermes_board kanban --watch 60     # 监听：进度指纹变化时才播报（Ctrl+C 退出）
 ```
+
+派单与逐卡取证（`submit` 会真的建卡，**不是**只读；参数白名单、退出码与审计口径见
+[`docs/14-task-dispatch-and-execution-view.md`](docs/14-task-dispatch-and-execution-view.md)）：
+
+```bash
+PYTHONPATH=. python3 -m hermes_dispatch submit --board <slug> --assignee <role> --title <text> --dry-run
+PYTHONPATH=. python3 -m hermes_dispatch submit --board <slug> --assignee <role> --title <text> \
+        --workspace worktree --branch wt/<id> --priority 90 --dry-run   # 四种工作树形态任选
+PYTHONPATH=. python3 -m hermes_dispatch control --board <slug> start --task <task_id>   # 生命周期动词白名单
+PYTHONPATH=. python3 -m hermes_dispatch adjust --board <slug> --task <task_id> --priority 95 --model none
+PYTHONPATH=. python3 -m hermes_dispatch status --board <slug> --card <task_id>   # 只读观察卡
+python3 scripts/verify_card_execution.py --board <slug>    # 状态声明 vs 运行事实，有漂移即退出码 1
+```
+
+> 三条写命令（`submit`/`control`/`adjust`）都是白名单参数 + 逐次审计，`--dry-run` 只打印
+> 上游命令不执行；`stop` 只归档，物理删除（`--rm`）不从本包暴露。看板读数里的
+> `工作树=…`（`scratch`/`worktree`/`dir`，含分支与项目）与 `worker pid` 属只读观察面，
+> 默认只出路径末段，要全路径加 `--full-paths`（隐私口径见
+> [`docs/18-worktree-priority-and-card-sets.md`](docs/18-worktree-priority-and-card-sets.md) FR-W5）。
 
 > `kanban` 读的是 **hermes kanban 自己的库与状态机**（todo/ready/running/blocked/done/archived），
 > 与上面九态口径分开统计、互不并入——并入会让失败率分母随排队长度漂移。分派归属**两条通道，优先用结构链**：
