@@ -82,6 +82,11 @@ python3 -m hermes_dispatch status [--board <slug>] [--card <id>] [--json] [--ful
 - `--full-paths` 只影响工作树读数的**出法**（末段 ↔ 全路径），默认不外带本机绝对前缀
   （隐私判据见 `18` §1 FR-W5，本页不重述）。
 - hermes 可执行定位顺序：`HERMES_DISPATCH_BIN` → PATH → `~/.nvm/versions/node/*/bin/hermes`。
+- **`dir:` 形态的并发代价是实测过的**（2026-11-07 本包首派）：同一板一次下发 4 张
+  `dir:` 卡，派发器（`hermes-shuttle-loop.timer`，每 15 分钟）在数秒内起 4 个 worker
+  同写一棵工作树——`release`(reclaim) 只释放 claim、**不改状态声明**，卡回到 `ready`
+  后当场被重新 claim（新 pid 起跑）。要把卡真正撤出队列只有 `pause`(schedule)。
+  编制配额（≤3 并行 + 单写者，`FC-11`）因此不能靠回收来守，只能靠 `pause` 或分批发。
 
 ## 4. 验收（机判）
 
