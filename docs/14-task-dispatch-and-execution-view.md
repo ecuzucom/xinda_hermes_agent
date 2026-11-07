@@ -126,6 +126,31 @@ python3 -m hermes_dispatch status [--board <slug>] [--card <id>] [--json] [--ful
   blocked**，故 FR-D2 的 `--max-runtime` 缺省改为 1800。另一头，`max_runtime` 上游只在
   `create` 提供、`edit` 不收（实测 `hermes kanban edit -h` 无该 flag），**已建卡的预算改不了**，
   预算给错的卡只能重派，不能就地修——这条是 FR-D11 的实测边界。
+- **同树卡的排队只能交给边，扩并发会撞单写者**（同役 21:39 实测）：把超时型 blocked 直接
+  批量 `resume` 是危险的——四板这类卡里 26 张的工作树是**同一个 `dir:` 路径**
+  （inspect 13 张同写 `inspect_robot_ws` 一棵树、xinda-zy 11 张同写 `xinda-consume`、
+  yiye-main 2 张同写 `yiye-main`；末段口径，全路径不外带，判据见 `18` FR-W5），
+  额度一放就是多 worker 同写一棵树。
+  本轮做法：按 id 序（这些卡卡面 `priority` 全为 0，`card_priority_tier` 分不出先后，
+  链向不违 FR-P2）`link` 成单链再 `resume`，父门把子卡留在 `todo`——复算
+  `SELECT status,COUNT(*) FROM tasks WHERE id IN (…) GROUP BY status` 得
+  `ready=1 / todo=13`（inspect）、`ready=1 / todo=10`（xinda-zy）、`ready=1 / todo=1`（yiye-main）；
+  四板 `task_links` 图无环（拓扑遍历复算）、`status IN ('ready','running')` 且 `workspace_kind='dir'`
+  的同树计数每板 ≤1。**顺带纠自己的一处错**：新链首 `t_012fe804` 与在跑的统筹卡
+  `t_5b5e3868` 同树，`resume` 后当场并起 2 个 worker 写同一棵树——补一条
+  `link t_5b5e3868 → t_012fe804` 才把同树并发压回 1；**resume 前必须按树对账，不是靠额度兜**。
+- **`dispatcher stuck: ready queue non-empty … 0 workers spawned` 在额度饱和时是误报**
+  （同役 21:32/21:37 日志，且 2026-11-06 21:31→23:40 连续 70+ tick 刷同一句）：
+  上游 `_spawn_budget_for_tick` 在 `total_running >= max_in_progress` 时
+  `return False, None`（`kanban_db_dispatch.py:2266-2269`），**不往 `DispatchResult` 记任何原因**，
+  于是 `describe_suppression()` 回空串，告警只能怪「profile health（venv/PATH/凭据）」。
+  本机实测反证：告警时三张 `running` 的 worker pid 全在 `/proc` 且心跳 55s 内
+  （`SELECT id,worker_pid,last_heartbeat_at FROM tasks WHERE status='running'`），
+  `running` 合计恰好等于配的 3——**是额度钉满、不是派单坏**。判读口径：看到这句话先查
+  「全局 running 是否 = `kanban.max_in_progress`」，相等就是正常排队，别去动 profile/凭据。
+  上游把这条压制的形状 surfaced 给查看面属后续卡（本包只读，不改 vendor 运行码）。
+  另一头 `kanban.dispatch_stale_timeout_seconds` 本机为缺省 0（停滞检测关闭），
+  即 worker 若活着但不推进会长期占住额度——这是本轮未解的风险，只记不判。
 
 ## 4. 验收（机判）
 
