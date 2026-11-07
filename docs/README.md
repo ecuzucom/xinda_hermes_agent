@@ -49,6 +49,8 @@
 | 证据怎么留？教训怎么晋升？KPI 怎么算？ | [`06-self-evolution.md`](06-self-evolution.md) | 参考 |
 | **把一个新项目接进来** | [`07-adoption-guide.md`](07-adoption-guide.md) | 操作 |
 | 术语到底指什么（战线/division/卡/工单/台账…） | [`09-glossary.md`](09-glossary.md) | 参考 |
+| 任务卡怎么安全下发？执行情况怎么看才算数？ | [`14-task-dispatch-and-execution-view.md`](14-task-dispatch-and-execution-view.md) | 需求（FR-D 下发 / FR-V 查看） |
+| 卡跑在哪个工作树怎么看？急迫度怎么从卡面管到派单？卡片集要不要实体？ | [`18-worktree-priority-and-card-sets.md`](18-worktree-priority-and-card-sets.md) | 需求（FR-W 工作树 / FR-P 优先级 / FR-S 卡片集 / FR-G 分组视图） |
 | 某个设计为什么这样定？ | [`adr/README.md`](adr/README.md) | 决策记录 |
 | 现在仗打到哪一步了？ | `02_作战状态快照_Phase1.md` → `04_军团台账.md` → `05_待批卡方案简报.md` | 记录 |
 | 这场战役最初是怎么规划的（v2.1 已降级为记录层） | `00_科学管理方案v2_DDD_TDD军团总案.md` | 记录（总纲，规则均已迁至规范层） |
@@ -61,6 +63,7 @@
 | Phase 2 之后今天实测新增了什么、哪些前提被推翻 | `12_四战线勘察增量_Phase3_20261105.md` | 记录（含本页 §2 一次假 P0 的就地更正 / yiye diff 噪声根因 / FC-13~19 来源） |
 | 本地 qwen（Ollama）与云端 kimi 通道对智能体的实际差别 | `13_本地qwen与云端通道对智能体的影响_20261105.md` | 记录（看板库实测对照，含 §5 局限；不构成路由裁定） |
 | 高 star 开源项目的规范/门禁/前端机制各自落到哪张卡 | `14_参照系调研_高star开源项目的规范门禁与前端范式_20261106.md` | 记录（出处对照表；§5 含一次「锚点指向不存在文件」的本机取证纠错，不构成发布许可） |
+| 三条业务战线本轮新落的 11 张业务卡与基线读数 | `15_四战线业务需求丰富_20261106.md` | 记录（AG-19~22 / XD-05~07 / YY-19~21；含一次「零测试」假命题的当场撤回；本轮未派单） |
 | 任务失败率到底多少、为什么不是「卡死」、六条杠杆各落到哪张卡 | `16_任务失败率分析_六条降失败率杠杆_20261106.md` | 记录（attempt 面 87.1%／心跳全新鲜⇒截断；含一次「聚合 38.4% 可作基线」的当场撤回） |
 | 隔壁 openclaw-legion 的会话/任务面教会我们什么、以及它为什么三月就死 | `17_openclaw_legion参照系_会话采集面的健壮化_20261106.md` | 记录（采集面 7 项处置对照 + 本轮已落 2 项 + 不采纳清单 + 三条死因硬证据） |
 | `oagent` + `hermes_board` 这次实现的设计口径 | [`superpowers/specs/2026-11-04-local-agent-cli-design.md`](superpowers/specs/2026-11-04-local-agent-cli-design.md) | 实现图纸（不属两层） |
