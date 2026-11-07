@@ -2269,10 +2269,12 @@ tasks:
       - "WHEN 扫描完成 THE SYSTEM SHALL 输出两扫描器各自计数与双色清单，并明确写「可推送/不可推送」结论"
       - "WHEN 注入带假密钥的 scratch 跟踪文件重扫 THE SYSTEM SHALL 判红（牙齿用例）"
     evidence:
-      - "agentops/runs/FC-74/（双色清单 + 计数 + 牙齿用例判红输出）"
+      - "agentops/runs/FC-74/two-color-list.md（双色清单：secrets count=0；privacy tracked 红项 3 处→<HOME> 占位复扫 RED=0；黄项 workspace-abs-path 5 处按结构性约定保留）"
+      - "牙齿用例实测：注入 AKIA 形态假密钥 scratch → check_secrets rc=1、count=3、aws-access-key-id/private-key-block/secret-assignment 三规则命中，scratch 即删未入库"
+      - "all_gate_rerun.txt：处置后五联复跑 ALL_GATE_OK（601 passed）；本卡由统筹会话当轮执行完毕"
     risk_level: auto
     owner: engineer
-    status: backlog
+    status: review
     approval: none
     allowed_paths:
       - agentops/runs/FC-74/
