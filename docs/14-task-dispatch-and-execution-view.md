@@ -90,12 +90,17 @@ python3 -m hermes_dispatch status [--board <slug>] [--card <id>] [--json] [--ful
   同写一棵工作树——`release`(reclaim) 只释放 claim、**不改状态声明**，卡回到 `ready`
   后当场被重新 claim（新 pid 起跑）。要把卡真正撤出队列只有 `pause`(schedule)。
   编制配额（≤3 并行 + 单写者，`FC-11`）因此不能靠回收来守，只能靠 `pause` 或分批发。
-- **排队交给板上的边，人不再反复 `pause`**（同日实测）：把 4 张 `dir:` 同树卡串成
-  FC-65→66→67→68 三条 `link` 边后，`resume`(unblock) 使三张子卡从 `scheduled` 回到队列，
+- **排队交给板上的边，人不再反复 `pause`**（同日实测）：把 4 张 `dir:` 同树卡用 `link`
+  串成卡面降序的链 FC-65→FC-67→FC-66→FC-68（板上实有 4 条边，多出的 FC-65→FC-66
+  是同向冗余、不构成环），`resume`(unblock) 使三张子卡从 `scheduled` 回到队列，
   看板父门把它们留在 `todo`（上游口径：`ready` 除非有父卡未 `done`/`archived`，
   `claim` 时还会再算一次），`dispatch --dry-run` 复算 `Promoted: 0 Spawned: 0`；
   父卡闭环后由派发器自己的 `recompute_ready` 放行下一张。**注意 `start`(promote) 只吃
   `todo`/`blocked`，`scheduled` 卡要的是 `resume`**——拿错动词上游直接拒。
+- **同档卡靠边、不靠 tiebreaker**（同板实测读数）：卡面 72/70/68/64 经 `card_priority_tier`
+  压出来是看板 `1/1/1/1`（`SELECT priority FROM tasks` 复算四张全为 1），派发器在同一档里
+  分不出先后——所以「更急的卡先跑」只能由依赖边的形状表达，这也是 FR-D12 存在的理由；
+  链的方向按 `18` FR-P2 的口径取卡面降序（72→70→68→64）。
 
 ## 4. 验收（机判）
 

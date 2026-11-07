@@ -2022,9 +2022,10 @@ tasks:
       - "`bash scripts/all_gate.sh` → ALL_GATE_OK"
     evidence:
       - "本轮三条实测（24/27、dir 37/scratch 27、worker_pid 2）与 README.md:164、docs/18 §0 的对照差异"
+      - "2026-11-07 现网复算 `python3 -m hermes_dispatch status --board hermes-agent`：t_2bf0f53a running [run=1076s/1800s 心跳=35s前 pid=1152795] ws=dir:hermes-agent…，板状态 {'running': 1, 'todo': 3}"
     risk_level: auto
     owner: documenter
-    status: backlog
+    status: in_progress
     approval: none
     allowed_paths:
       - README.md
@@ -2032,7 +2033,7 @@ tasks:
     depends_on:
       - FC-59
     priority: 72
-    note: "单文件级文档改动，本地 ollama 档可直接承接；不要外派 complex 档。"
+    note: "单文件级文档改动，本地 ollama 档可直接承接；不要外派 complex 档。看板卡 t_2bf0f53a。"
   - id: FC-66
     objective: 补齐 coordinator/architect/documenter 三个与 owner 枚举同名的 hermes 工具面 profile，并把 docs/04 §1.1「缺 3 个」的读数一并接实
     inputs:
@@ -2049,17 +2050,20 @@ tasks:
       - "`bash scripts/all_gate.sh` → ALL_GATE_OK"
     evidence:
       - "本轮实测的 3 份 profile 与 5 值 owner 枚举之差（缺 coordinator/architect/documenter）"
+      - "2026-11-07 板面复算 `SELECT parent_id FROM task_links WHERE child_id='t_20d7371a'`（hermes-agent 板，mode=ro）= t_2bf0f53a、t_6e52235c 两个父——父卡未闭环，本卡留在 todo"
     risk_level: confirm
     owner: engineer
-    status: backlog
+    status: planned
     approval: pending_review
     allowed_paths:
       - hermes_dispatch/profiles/
       - docs/04-legion-roles.md
       - tests/
-    depends_on: []
+    depends_on:
+      - FC-65
+      - FC-67
     priority: 68
-    note: "三份 yaml + 一条对账用例，本地 ollama 档可直接承接；能力面变化需评审结论才合。"
+    note: "三份 yaml + 一条对账用例，本地 ollama 档可直接承接；能力面变化需评审结论才合。看板卡 t_20d7371a，取卡顺序由板上的依赖边决定（docs/14 FR-D12）。"
   - id: FC-67
     objective: 把「规范页未入库时静默跳过」的面名对账用例改成显式 skip——入库 docs/14/docs/18 后判据真跑，未入库时不得伪装成通过
     inputs:
@@ -2074,16 +2078,18 @@ tasks:
       - "`bash scripts/all_gate.sh` → ALL_GATE_OK"
     evidence:
       - "本轮实测的两条 `??` 与用例两条 `continue` 前置的对照"
+      - "2026-11-07 复算 `git ls-files docs/14-task-dispatch-and-execution-view.md docs/18-worktree-priority-and-card-sets.md` → 两条路径都在册（18 入库于 24748f9，14 入库于 3f85788），用例的「未入库即跳过」前置从此为假、判据真跑"
     risk_level: auto
     owner: engineer
-    status: backlog
+    status: planned
     approval: none
     allowed_paths:
       - tests/
     depends_on:
       - FC-59
+      - FC-65
     priority: 70
-    note: "单文件用例改动，本地 ollama 档可直接承接。"
+    note: "单文件用例改动，本地 ollama 档可直接承接。看板卡 t_6e52235c。"
   - id: FC-68
     objective: 给看板运行中卡的 `worker_started_at` 找到可读时钟口径——先取证上游写入该串的实现在哪，再据实测把展示面从「如实留空」升级为可解释读数
     inputs:
@@ -2099,10 +2105,10 @@ tasks:
       - "若取证不成立（上游语义无法确认），则维持留空并登记为 blocked，不许硬解析"
       - "`bash scripts/all_gate.sh` → ALL_GATE_OK"
     evidence:
-      - "本轮实测的两行 `worker_pid`/`worker_started_at` 原样落 agentops/runs/FC-68/"
+      - "本轮实测的两行 `worker_pid`/`worker_started_at` 原样写在看板卡 t_3ee90f3d 的正文 inputs 段（`hermes kanban --board hermes-agent show t_3ee90f3d` 可复算）；agentops/runs/FC-68/ 尚未建立，落盘由执行卡自己做"
     risk_level: confirm
     owner: engineer
-    status: backlog
+    status: planned
     approval: pending_review
     allowed_paths:
       - hermes_board/
@@ -2110,5 +2116,6 @@ tasks:
       - agentops/runs/FC-68/
     depends_on:
       - FC-61
+      - FC-66
     priority: 64
-    note: "取证与展示面各一步、改动限于单文件，本地 ollama 档可直接承接；取证不成立就 blocked。"
+    note: "取证与展示面各一步、改动限于单文件，本地 ollama 档可直接承接；取证不成立就 blocked。看板卡 t_3ee90f3d，父边 t_20d7371a→t_3ee90f3d。"
