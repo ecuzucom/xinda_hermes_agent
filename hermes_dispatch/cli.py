@@ -488,6 +488,7 @@ CONTROL_VERBS: dict[str, dict] = {
     #   bulk        多个 task 一起走位置参，flag 前置（unblock/archive/complete）
     #   single      只准一个 task，flag 前置（reclaim）
     #   pair        一个 task + 一个 profile（reassign）
+    #   edge        两个 task 走位置参，顺序即语义：父在前、子在后（link/unlink）
     "start":   {"cmd": "promote",  "shape": "task_reason",
                 "zh": "todo/blocked → ready，等派发器起 worker"},
     "pause":   {"cmd": "schedule", "shape": "task_reason",
@@ -504,6 +505,11 @@ CONTROL_VERBS: dict[str, dict] = {
                 "zh": "标记完成（--result/--summary 写交付摘要）"},
     "move":    {"cmd": "reassign", "shape": "pair", "flag": "--reason",
                 "zh": "改派到另一个 profile"},
+    # 边形状：两个位置参 id（parent child），上游不收理由——顺序由调用方给。
+    "link":    {"cmd": "link",   "shape": "edge",
+                "zh": "加依赖边：--task 父 --task 子（派发器按边决定取卡顺序）"},
+    "unlink":  {"cmd": "unlink", "shape": "edge",
+                "zh": "撤依赖边：--task 父 --task 子"},
 }
 
 
@@ -540,6 +546,16 @@ def _control_commands(spec: dict, tasks: list[str], reason: str, args,
             raise Refused(f"{spec['cmd']} 是单卡动词，一次只准一张（收到 {len(tasks)} 张）")
         profile = _validate_profile(args.assignee)
         cmd += flags + tasks + [profile]
+    elif shape == "edge":
+        # 上游 `link`/`unlink` 收两个位置参（parent_id child_id），且**不收理由**——
+        # 理由只进本包审计，并当场回显，不静默丢（FR-P3 同一口径）。
+        if len(tasks) != 2:
+            raise Refused(f"{spec['cmd']} 需要正好两张 --task（第一张=父，第二张=子），"
+                          f"收到 {len(tasks)} 张")
+        if reason:
+            print(f"NOTE: 上游 {spec['cmd']} 不收理由参数，--reason 只落本包审计",
+                  file=sys.stderr)
+        cmd += tasks
     return [cmd]
 
 
@@ -567,7 +583,7 @@ def cmd_control(args) -> int:
              "tasks": None, "title": None, "max_runtime": None, "max_retries": None,
              "body_bytes": 0, "source": "none", "body_sha": "",
              "workspace": None, "declared_priority": None, "board_priority": None,
-             "task_id": None, "dry_run": bool(args.dry_run), "rc": None}
+             "task_id": None, "reason": "", "dry_run": bool(args.dry_run), "rc": None}
     try:
         client = _validate_created_by(args.created_by)
         entry["client"] = client
@@ -581,6 +597,7 @@ def cmd_control(args) -> int:
         reason = ""
         if args.reason is not None:
             reason = _validate_free_text(args.reason, REASON_MAX_BYTES, "--reason")
+        entry["reason"] = reason
         if spec.get("kind") and args.block_kind and \
                 args.block_kind not in BLOCK_KINDS:
             raise Refused(f"--block-kind 须在 {' '.join(BLOCK_KINDS)}")
@@ -600,7 +617,9 @@ def cmd_control(args) -> int:
                 break
             tid = _parse_task_id(proc.stdout)
             print(f"CONTROL {args.verb}→{spec['cmd']} board={args.board} "
-                  f"tasks={'、'.join(tasks)}" + (f" task={tid}" if tid else ""))
+                  f"tasks={'、'.join(tasks)}"
+                  + (f" task={tid}" if tid else "")
+                  + (f" reason={reason}" if reason else ""))
             entry["task_id"] = tid or entry["task_id"]
         entry["rc"] = rc
         _audit(entry)

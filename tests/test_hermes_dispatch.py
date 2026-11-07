@@ -364,11 +364,16 @@ def test_control_verbs_are_a_whitelist(home, capsys):
         cli.main(["control", "--board", "test-board", "daemon", "--task", "t_1"])
     assert "REFUSED:" in capsys.readouterr().err
     assert not home.argv_log.exists()
+    capsys.readouterr()
+    with pytest.raises(SystemExit):
+        cli.main(["control", "--board", "test-board", "dispatch", "--task", "t_1"])
+    assert "REFUSED:" in capsys.readouterr().err
+    assert not home.argv_log.exists()
     assert _control(home, "start") == 2                 # 没有 --task
     assert "REFUSED:" in capsys.readouterr().err
     for verb in cli.CONTROL_VERBS:
         assert verb in {"start", "pause", "block", "resume", "release", "stop",
-                        "finish", "move"}, verb
+                        "finish", "move", "link", "unlink"}, verb
 
 
 def test_control_maps_each_verb_to_the_upstream_subcommand(home, capsys):
@@ -425,6 +430,47 @@ def test_control_move_requires_a_target_profile(home, capsys):
     argv = _argv(home)
     assert argv[:4] == ["kanban", "--board", "test-board", "reassign"]
     assert argv[4:] == ["--reason", "reviewer"][:0] + ["t_1", "reviewer"]
+
+
+def test_control_link_and_unlink_take_the_edge_shape(home, capsys):
+    """取卡顺序交给看板结构：link/unlink 拼两个位置参，父在前、子在后（FR-D12）。"""
+    capsys.readouterr()
+    assert _control(home, "link", "--task", "t_parent", "--task", "t_child",
+                    "--reason", "同树单写者") == 0
+    argv = _argv(home)
+    assert argv[:4] == ["kanban", "--board", "test-board", "link"]
+    assert argv[4:] == ["t_parent", "t_child"]
+    assert not [a for a in argv if "单写者" in a]        # 上游不收理由，不进命令串
+    assert "NOTE:" in capsys.readouterr().err            # 不收理由必须打话，不静默丢
+    entry = _audit_lines(home)[-1]
+    assert entry["verb"] == "link" and entry["tasks"] == ["t_parent", "t_child"]
+    assert entry["reason"] == "同树单写者"                # 但审计要留痕
+
+    capsys.readouterr()
+    assert _control(home, "unlink", "--task", "t_parent", "--task", "t_child") == 0
+    assert _argv(home)[3] == "unlink"
+    assert "NOTE:" not in capsys.readouterr().err        # 没给理由就不打话
+
+    capsys.readouterr()
+    home.argv_log.unlink()
+    assert _control(home, "link", "--task", "t_only") == 2
+    assert "正好两张" in capsys.readouterr().err
+    assert _control(home, "link", "--task", "t_a", "--task", "t_b", "--task", "t_c") == 2
+    assert not home.argv_log.exists()                    # 被拒不碰看板
+
+
+def test_control_records_the_reason_in_audit(home, capsys):
+    """理由是每卡生命周期记录：每个动词的 --reason 都落审计（FR-D10）。"""
+    capsys.readouterr()
+    for verb, extra in (("start", ("--task", "t_1")),
+                        ("pause", ("--task", "t_1")),
+                        ("block", ("--task", "t_1", "--block-kind", "dependency"))):
+        assert _control(home, verb, *extra, "--reason", "父卡未闭环") == 0, verb
+        assert "reason=父卡未闭环" in capsys.readouterr().out, verb
+        entry = _audit_lines(home)[-1]
+        assert entry["verb"] == verb and entry["reason"] == "父卡未闭环", verb
+    assert _control(home, "start", "--task", "t_1") == 0
+    assert _audit_lines(home)[-1]["reason"] == ""        # 没给理由就是空，不留 null
 
 
 def test_control_block_carries_kind(home, capsys):

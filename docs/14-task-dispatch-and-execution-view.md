@@ -22,7 +22,7 @@
 
 | 编号 | 需求 | 判据 |
 |---|---|---|
-| FR-D1 | 只暴露三类动作：**建卡**（`create`）、**生命周期控制**（一张固定动词白名单，逐条映射到看板既有的子命令）、**改卡**（`edit`/`set-model`）；不代理 chat/exec/dispatch/daemon/gc/repair 等其它 hermes 子命令 | 代码里出现的外部命令仅限 `create`、`promote`、`schedule`、`block`、`unblock`、`reclaim`、`archive`、`complete`、`reassign`、`edit`、`set-model`（`CONTROL_VERBS` 是唯一白名单表）；`--rm` 一个都不出现 |
+| FR-D1 | 只暴露三类动作：**建卡**（`create`）、**生命周期控制**（一张固定动词白名单，逐条映射到看板既有的子命令）、**改卡**（`edit`/`set-model`）；不代理 chat/exec/dispatch/daemon/gc/repair 等其它 hermes 子命令 | 代码里出现的外部命令仅限 `create`、`promote`、`schedule`、`block`、`unblock`、`reclaim`、`archive`、`complete`、`reassign`、`link`、`unlink`、`edit`、`set-model`（`CONTROL_VERBS` 是唯一白名单表）；`--rm` 一个都不出现 |
 | FR-D2 | 参数白名单：assignee ∈ `coordinator/architect/engineer/reviewer/documenter`（`04-legion-roles.md` 的五个同名 profile）；title 非空、单行、不以 `-` 开头、≤200 字节；`--created-by` 非空、单行、不以 `-` 开头、≤64 字节（它同样落进卡片与单行台账）；正文 ≤16KB；`--max-runtime` ∈ 60..7200 秒（默认 900）；`--max-retries` ∈ 1..5（默认 2） | 任一越界 → stderr 打 `REFUSED: …`、退出码 2，不产生卡片 |
 | FR-D3 | 看板必须真实存在：`--board` 的 slug 要能在 `HERMES_HOME/kanban/boards/` 下盘点到，未知即 REFUSED 并列出可用 slug | 防「派到不存在的板、卡静默蒸发」 |
 | FR-D4 | 不拼 shell：外部命令一律 subprocess 列表参数；正文经临时文件以 `--body-file` 传递，不进命令串 | 审计与代码走查均可复核 |
@@ -31,8 +31,9 @@
 | FR-D7 | 成功下发后回显 `SUBMITTED task=<id>` 与 `TRACK: …` 跟踪指引 | task id 取自 hermes `--json` 输出，解析不到按失败处理 |
 | FR-D8 | 启动面认得**四种工作树形态**：`scratch`、`worktree`、`worktree:<path>`、`dir:<path>`，外加 `--branch`（只与 worktree 形态搭配）与 `--project`（id 或 slug）；**缺省工作树位不变**（仍是看板 `default_workdir`，改缺省属行为变更，见 `18` §6） | 四种形态原样透传给 `create --workspace`；未知形态、多行值、形似选项的值 → REFUSED、退出码 2、不建卡；`--branch` 配 `dir:`/`scratch` 即拒 |
 | FR-D9 | 卡面急迫度带到看板：`--priority` 收 0..100，按 `18` §0 复算的看板实测档压成 tiebreaker 再透传；**带没带、带成几档必须回显**，静默丢即违规（本条与 `18` FR-P3 同一条需求，编号在此登记以免漂走） | 高/中/低三档各复算一次（90→2、50→1、10→0）；未给 `--priority` 时 argv 里不出现该 flag 且回显「未指定」；越界值 REFUSED |
-| FR-D10 | 生命周期控制走**固定动词白名单**：`start/pause/block/resume/release/stop/finish/move` 逐条映射到看板既有子命令，按上游各自的参数形状拼 argv；每个动词都要 `--task`，理由单行 ≤200 字节并落审计 | 白名单外的动词（含 `dispatch`/`daemon`）parse 层即拒；单卡动词收到多张 → REFUSED；`stop` 只归档，`--rm` 在本包一个都不出现 |
+| FR-D10 | 生命周期控制走**固定动词白名单**：`start/pause/block/resume/release/stop/finish/move/link/unlink` 逐条映射到看板既有子命令，按上游各自的参数形状拼 argv；每个动词都要 `--task`，理由单行 ≤200 字节并落审计 | 白名单外的动词（含 `dispatch`/`daemon`）parse 层即拒；单卡动词收到多张 → REFUSED；`stop` 只归档，`--rm` 在本包一个都不出现 |
 | FR-D11 | 卡面调整：`edit` 改标题/正文/急迫度/结果/摘要，钉模型走 `set-model`，两条命令一次调用发出；沿用 FR-D9 的同一映射 | 一个字段都没给 → REFUSED；回显 `ADJUSTED task=… fields=…` 并落一行 `stage: adjust` 审计 |
+| FR-D12 | 取卡顺序交给**看板结构**而不是人工反复 `pause`：`link`/`unlink` 用 edge 形状拼两个位置参（第一张=父、第二张=子），上游不收理由时 `--reason` 只落本包审计并当场打话，不静默丢 | `link` 收到不是两张的 `--task` → REFUSED；argv 逐字复算为 `… kanban --board <slug> link <父> <子>`；`--reason` 给了必须有 `NOTE:` 回显；父未闭环时子留在 `todo`（看板自己的门，不由本包判定） |
 
 ### FR-V 执行情况查看（实现：`hermes_board/kanban.py` + `scripts/verify_card_execution.py` + `python3 -m hermes_dispatch status`）
 
@@ -59,7 +60,9 @@ python3 -m hermes_dispatch control --board <slug> <verb> --task <id> [--task <id
         [--reason <text>] [--assignee <profile>] \
         [--block-kind capability|dependency|needs_input|transient] \
         [--result <text>] [--summary <text>] [--created-by <client>] [--timeout N] [--dry-run]
-#   verb ∈ start pause block resume release stop finish move
+#   verb ∈ start pause block resume release stop finish move link unlink
+#   link/unlink 是 edge 形状：正好两个 --task，第一个是父、第二个是子（顺序即语义）；
+#   其余动词的 --task 数量限制见 FR-D10
 
 python3 -m hermes_dispatch adjust --board <slug> --task <id> \
         [--title <text>] [--body <text> | --body-file <path>] [--priority 0..100] \
