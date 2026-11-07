@@ -158,6 +158,21 @@ python3 -m hermes_dispatch status [--board <slug>] [--card <id>] [--json] [--ful
   上游把这条压制的形状 surfaced 给查看面属后续卡（本包只读，不改 vendor 运行码）。
   另一头 `kanban.dispatch_stale_timeout_seconds` 本机为缺省 0（停滞检测关闭），
   即 worker 若活着但不推进会长期占住额度——这是本轮未解的风险，只记不判。
+- **死门会永久饿住孩子，而超时循环没有棘轮**（同役 22:40 实测，本轮第三条根因）：
+  「死门」= `status='blocked' AND consecutive_failures >= COALESCE(max_retries,2)`
+  （`gave_up` 事件的 `limit_source: task`），派发器从此不再回访这张卡；但看板父门只认
+  `done`/`archived`，**死门既不放行也不消失**，孩子就永远留在 `todo`。本机实测
+  死门 inspect 18 / xinda-zy 5 / yiye-main 2 = **25 张**，其中 4 张孩子被
+  `t_5b5e3868` 饿住（该卡 4 次 run：`timed_out` ×3 每次都跑满 3600s 且全程心跳、
+  `crashed` ×1，`f=2/2`）。处置：**先 `link` 活门再 `unlink` 死门**（顺序反了会有一瞬
+  无门可守、撞上同树并发），复算 `被饿住=0 / 环=0 / 同树 ready+running ≤1`。
+  更麻烦的是**没有棘轮**：超时型 auto-block 不累加 `block_recurrences`（实测死门们
+  `rec=0`，只有显式带 `block_kind` 的才 +1），而 `resume`(unblock) 又把
+  `consecutive_failures` 归零——于是「resume → 跑满预算 → 超时 → 再 resume」可以无限循环，
+  每圈白烧一个主机级槽位（本机 3600s/圈），且永远不会升到 `triage` 交人类。
+  判读口径：`todo` 卡长期不动先查父卡是不是死门；反复满预算超时的卡**不要再 resume**，
+  要么扩预算重派（`max_runtime` 是 create-only，见 FR-D11 边界）要么交人类处置。
+  这两条的查看面读数属后续卡（FC-71 死门饿住、FC-72 重复满预算超时），本包只读不代判。
 
 ## 4. 验收（机判）
 

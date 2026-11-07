@@ -2173,3 +2173,85 @@ tasks:
       - FC-68
     priority: 52
     note: "先取证出清单是本地档可承接的部分；重派动作留人类批准位，本卡不得自批。看板卡 t_9c662863，父边 t_0138e783→t_9c662863。"
+  - id: FC-71
+    objective: "中枢镜像写路径修复——hub schedule apply 对 agentops_hub/projects/* 镜像一律被项目原生校验器拒收（root 缺 scope），改为 apply 前解析到项目原生台账、或 gate 按落点选 schema（镜像用 agentops_hub/schemas/backlog.json）"
+    inputs:
+      - "2026-11-07 实测：POST /api/hub/schedule（须带 Content-Type: application/json，缺了是 422）6 库全 rc=1：BACKLOG_ERROR 'scope' is a required property @ <root>，自动回滚"
+      - "镜像顶层 version/updated/project/tasks vs 项目原生 version/scope/updated/tasks；中枢 schemas/backlog.json required 仅 [version,tasks]"
+      - "docs/14_参照系调研_第二轮四项目落地_20261107.md §0（读数）与 VideoTeacher agentops/runs/kanban/HERMES_INTEGRATION.md（接入契约已登记该限制）"
+    constraints:
+      - "不放宽任何 schema：required 集不删字段，只裁定「哪份契约管哪份文件」"
+      - "方言迁移属人类裁定档（FC-07），本卡只修路由不改方言"
+      - "部署面写手在 VideoTeacher/agentops/loop/kanban_hub.py，属另一棵树且并行会话活跃——本卡先落源码面（本仓 agentops_hub/）机判，部署面同步按 FC-37 三态裁决走"
+      - "修复后 6 库 apply 必须留下成功与回滚两种路径的牙齿用例"
+    acceptance:
+      - "WHEN 对镜像落点执行 apply THE SYSTEM SHALL 用中枢 schema 校验镜像、或解析到项目原生文件后用项目 schema，二者必居其一且留审计"
+      - "WHEN 故意注入契约漂移 THE SYSTEM SHALL 仍判红回滚（牙齿用例）"
+    evidence:
+      - "agentops/runs/FC-71/（修复前后 6 库 apply rc 对照 + 牙齿用例判红记录）"
+    risk_level: confirm
+    owner: engineer
+    status: backlog
+    approval: none
+    allowed_paths:
+      - agentops_hub/
+      - docs/04_军团台账.md
+      - agentops/runs/FC-71/
+    depends_on:
+      - FC-07
+    priority: 92
+    note: "与 FC-07 的关系：FC-07 裁定方言口径，本卡只修「按落点选契约」的路由；若 FC-07 裁定放宽 v2 顶层，本卡改为在 v2 校验器里加 scope 兼容位。"
+  - id: FC-72
+    objective: 把「父卡是死门而孩子还在队列里」报成漂移——现在这类孩子永远留在 todo，没有任何读数说清它为什么不动
+    inputs:
+      - "死门判据（本轮实测口径）：`status='blocked' AND consecutive_failures >= COALESCE(max_retries,2)`，对应上游 `gave_up` 事件的 `limit_source: task`，派发器从此不再回访"
+      - "2026-11-07 22:40 四板死门计数：inspect 18 / xinda-zy 5 / yiye-main 2 / hermes-agent 0，共 25 张"
+      - "同轮实测被饿住 4 张（t_012fe804/t_4e603b67/t_16bf6b20/t_1a3bc07d，父卡 t_5b5e3868 四次 run 全部耗尽预算后 gave_up）；处置为先 link 活门再 unlink 死门，复算 被饿住=0 / 环=0 / 同树 ready+running ≤1（docs/14 §3）"
+    constraints:
+      - "只读：不改看板库、不改 vendor 运行码（docs/14 §5 边界）"
+      - "不得代人类决定重挂到哪张活门——只报漂移与父卡读数，不自动改边"
+      - "死门判据必须走 COALESCE(max_retries,…) 口径，不许把 2 硬编码进读数"
+    acceptance:
+      - "WHEN 某卡 status ∈ todo/ready/blocked/scheduled 且其父卡是死门 THEN 查看面逐张列出孩子 id、父卡 id 与父卡 f/mr 读数"
+      - "WHEN 全板没有死门 THEN 明确报「无死门饿住」，不许静默跳过（与 FC-67 同一口径：没有牙齿的绿不算绿）"
+      - "`bash scripts/all_gate.sh` → ALL_GATE_OK"
+    evidence:
+      - "本轮 25 张死门 / 4 张被饿住两组计数，与重挂后 0/0/≤1 的复算输出"
+    risk_level: auto
+    owner: engineer
+    status: planned
+    approval: none
+    allowed_paths:
+      - scripts/
+      - tests/
+    depends_on:
+      - FC-70
+    priority: 50
+    note: "单文件读表面 + 一条用例，本地 ollama 档可直接承接；判据出处 docs/14 §3「死门会永久饿住孩子」。看板卡 t_cd35c2c5，父边 t_9c662863→t_cd35c2c5（同写一棵 dir 树，顺序交给边）。"
+  - id: FC-73
+    objective: 给「反复跑满预算后超时」的卡一条可见棘轮读数——现在 resume 清零 consecutive_failures、超时 auto-block 又不累加 block_recurrences，于是可以无限循环烧主机级槽位而永不升 triage
+    inputs:
+      - "上游取证：`kanban_db.py` 的 unblock_task 注释明写 block_kind/block_recurrences 故意存活、consecutive_failures 归零（约 3581-3589 行）；`BLOCK_RECURRENCE_LIMIT=2` 只在显式带 kind 的 block 路径累加"
+      - "实测 t_5b5e3868 四次 run = timed_out ×3（每次跑满 3600s 且全程心跳，非僵死）+ crashed ×1，`block_recurrences` 始终为 0"
+      - "实测 25 张死门的 rec 全为 0，只有 5 张显式带 kind（needs_input/capability）的 rec=1——即超时循环完全绕开了 unblock-loop 棘轮"
+    constraints:
+      - "只读：不改上游计数器语义、不直写看板库"
+      - "不得自动 resume、不得自动重派——判红与说清，处置交人类（docs/14 §5 不自动仲裁）"
+      - "判据用 task_runs 的 outcome 与起止时长，不许用 pid 或心跳猜（FC-36 口径）"
+    acceptance:
+      - "WHEN 某卡有 ≥2 次 run 的 outcome=timed_out 且 elapsed 与 max_runtime_seconds 相差 ≤2% THEN 查看面标为「重复满预算超时」并列出次数与每次时长"
+      - "WHEN 该卡当前是 blocked THEN 读数写明「再 resume 只会重烧一个槽位，需扩预算重派（max_runtime 是 create-only）或交人类处置」"
+      - "`bash scripts/all_gate.sh` → ALL_GATE_OK"
+    evidence:
+      - "本轮 t_5b5e3868 的四条 run 记录（outcome/elapsed/limit）与 25 张死门的 rec 分布"
+    risk_level: auto
+    owner: engineer
+    status: planned
+    approval: none
+    allowed_paths:
+      - scripts/
+      - tests/
+    depends_on:
+      - FC-72
+    priority: 48
+    note: "与 FC-72 同族但判据不同：FC-72 认「父卡死门」，本卡认「自己反复跑满预算」；两卡都只读、都单文件，本地 ollama 档可直接承接。看板卡 t_70682082，父边 t_cd35c2c5→t_70682082。"
