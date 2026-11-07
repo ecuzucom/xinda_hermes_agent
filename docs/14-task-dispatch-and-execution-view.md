@@ -139,6 +139,13 @@ python3 -m hermes_dispatch status [--board <slug>] [--card <id>] [--json] [--ful
   的同树计数每板 ≤1。**顺带纠自己的一处错**：新链首 `t_012fe804` 与在跑的统筹卡
   `t_5b5e3868` 同树，`resume` 后当场并起 2 个 worker 写同一棵树——补一条
   `link t_5b5e3868 → t_012fe804` 才把同树并发压回 1；**resume 前必须按树对账，不是靠额度兜**。
+  留着的 5 张不是漏网：它们带 `block_kind`（`needs_input`/`capability`），等的就是人类输入，
+  派单包不该替人类 `resume`。顺带把两个计数器分清（上游 `kanban_db.py` 实测注释）：
+  `consecutive_failures` 是派发器的起卡/crash 计数，`resume` 会归零（等于重给一次重试预算）；
+  `block_recurrences` 是 unblock-loop 计数，**`resume` 不清**、到 `BLOCK_RECURRENCE_LIMIT=2`
+  后再受阻直接转 `triage` 交人类——但超时型 auto-block 不累加它（本轮 26 张 resume 后
+  `SELECT block_recurrences …` 全为 0，只有显式带 kind 的 5 张为 1），所以串行重排不会把
+  它们推上 `triage`。
 - **`dispatcher stuck: ready queue non-empty … 0 workers spawned` 在额度饱和时是误报**
   （同役 21:32/21:37 日志，且 2026-11-06 21:31→23:40 连续 70+ tick 刷同一句）：
   上游 `_spawn_budget_for_tick` 在 `total_running >= max_in_progress` 时

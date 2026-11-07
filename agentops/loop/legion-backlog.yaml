@@ -2119,3 +2119,57 @@ tasks:
       - FC-66
     priority: 64
     note: "取证与展示面各一步、改动限于单文件，本地 ollama 档可直接承接；取证不成立就 blocked。看板卡 t_3ee90f3d，父边 t_20d7371a→t_3ee90f3d。"
+  - id: FC-69
+    objective: 把「额度钉满的正常排队」从「派发器坏了」里分出来——查看面读数要自己说出 ready 非空却 0 spawn 的原因，不让人再去动 profile/凭据
+    inputs:
+      - "2026-11-07 21:32/21:37 网关日志 `kanban dispatcher stuck: ready queue non-empty for 6/11 consecutive ticks but 0 workers spawned. Check profile health (venv, PATH, credentials)`；2026-11-06 21:31→23:40 同句连续 70+ tick"
+      - "同期实测反证：三张 running 的 worker pid 全在 /proc、`last_heartbeat_at` 均在 55s 内、四板 running 合计恰为配置的 `kanban.max_in_progress=3`"
+      - "上游机理取证：`kanban_db_dispatch.py` 的 `_spawn_budget_for_tick` 在 `total_running >= max_in_progress` 时 `return False, None`（约 2266-2269 行），不往 `DispatchResult` 记任何原因；`describe_suppression()` 因此回空串，告警只剩 profile 一句"
+    constraints:
+      - "只改本仓查看面（只读），不改 vendor 运行码、不直写看板库（docs/14 §5 边界）"
+      - "不外带工作树全路径与任何凭据；读 `kanban.max_in_progress` 只取值不取配置全文"
+      - "不得把「额度满」判成红：它是正常排队，判据只负责说清原因"
+    acceptance:
+      - "当 `ready` 非空且全局 `running` 等于 `kanban.max_in_progress` 时，则读数打印「额度饱和（排队正常，非故障）」并给出 running/额度 两个数"
+      - "若 `ready` 非空、全局 `running` 小于额度且无心跳推进，则仍按故障报并指向 profile 面"
+      - "`bash scripts/all_gate.sh` → ALL_GATE_OK"
+    evidence:
+      - "本轮的日志两行、三张 running 的 pid 存活与心跳秒数、`hermes config get kanban.max_in_progress` 读数，须作为 inputs 写进看板卡正文并可复算"
+    risk_level: auto
+    owner: engineer
+    status: planned
+    approval: none
+    allowed_paths:
+      - hermes_board/
+      - tests/
+    depends_on:
+      - FC-65
+    priority: 66
+    note: "单文件读表面改动，本地 ollama 档可直接承接；口径出处 docs/14 §3「stuck 告警在额度饱和时是误报」。看板卡 t_0138e783，父边 t_3ee90f3d→t_0138e783（同写一棵树，顺序交给边）。"
+  - id: FC-70
+    objective: 给预算低于 1800s 的 16 张超时型 blocked 卡定出处置口径——`max_runtime` 是 create-only，只能重派或人类改口，不能就地修
+    inputs:
+      - "2026-11-07 复算：inspect 9 张、xinda-zy 5 张、yiye-main 2 张 `status='blocked' AND last_failure_error LIKE 'elapsed%' AND COALESCE(max_runtime_seconds,0) < 1800`（档位为 600/900/1200/1500s）"
+      - "docs/14 FR-D11 实测边界：`hermes kanban edit -h` 无 `--max-runtime`，已建卡预算改不了"
+      - "docs/14 §3 时长分布 p25=136s / 中位=648s / p75=2650s / p90=5369s（1800s 覆盖 65%）"
+    constraints:
+      - "重派属人类档：只出清单、dry-run argv 与成本读数，未获批不建卡、不批量 clone"
+      - "重派卡必须按同树单写者串链（docs/14 §3 resume 前按树对账），不许并列放开"
+      - "不复用已消失的 `last_failure_error` 当证据——`resume` 会把它清空，取证要趁状态还在时"
+    acceptance:
+      - "则产出逐板清单（卡 id/原预算/已试次数/末次受阻原因/建议处置），每条可由 `python3 scripts/verify_card_execution.py` 或只读 SQL 复算"
+      - "若人类批准重派，则重派走 `python3 -m hermes_dispatch submit --max-runtime 1800` 并在 `link` 成链之后才 `resume`"
+      - "不批则维持 blocked 并在台账登记为待决，不许静默丢弃"
+    evidence:
+      - "本轮的 16 张计数与档位分布"
+    risk_level: confirm
+    owner: coordinator
+    status: planned
+    approval: pending_review
+    allowed_paths:
+      - agentops/runs/FC-70/
+      - docs/04_军团台账.md
+    depends_on:
+      - FC-68
+    priority: 52
+    note: "先取证出清单是本地档可承接的部分；重派动作留人类批准位，本卡不得自批。看板卡 t_9c662863，父边 t_0138e783→t_9c662863。"
