@@ -693,7 +693,7 @@ def _documented_cli_flags(text):
             root = first.split("/")[0]
         if root not in _OWN_ENTRY_ROOTS:
             continue                      # 外部工具（pytest/git）与下游 repo 入口不参与
-        tail = joined[m.end():m.end() + 240].split("`")[0].split("\n")[0]
+        tail = joined[m.end():].split("`")[0].split("\n")[0]
         flags = sorted(set(_FLAG.findall(head + " " + tail)))
         rows.append((head, flags, _entry_sources(head), False))
     for span in _command_spans(text):
@@ -725,6 +725,13 @@ def test_cli_flag_detector_is_not_hollowed_out():
     # 续行必须并进同一条命令
     cont = _documented_cli_flags("python3 -m agentops_hub.guard \\\n  --repo r --staged")
     assert cont and "--staged" in cont[0][1] and "--repo" in cont[0][1], cont
+    # 长行的 flag 不许被读数窗口切成半截：窗口若在 `--timeout` 中间断开，
+    # 探测出的就是 `--tim` 这种 parser 里根本不存在、文档也没承诺的幽灵 flag
+    #（2026-11-07 干净克隆实测命中，docs/14 §3 那条 submit 行）。
+    long_line = "python3 -m hermes_dispatch submit " + "--board b " * 30 + "--timeout 60"
+    flags = _documented_cli_flags(long_line)[0][1]
+    assert "--timeout" in flags, flags
+    assert not [f for f in flags if f.startswith("--tim") and f != "--timeout"], flags
     # 裸写法要进清单，且按 strict（多份同名实现取交集）核
     bare = _documented_cli_flags("先跑 `plan --check`，配额见 `loop --max-cards 2`")
     assert [(h, f, st) for h, f, s, st in bare] == [
