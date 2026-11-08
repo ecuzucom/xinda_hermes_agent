@@ -4,6 +4,8 @@
 边界
     * 只读 backlog，只调用 host/hermes_kanban_submit.sh，不执行卡内任务；
     * 每 tick 最多建一张卡；同任务已有卡则跳过，避免重复派单；
+    * 看板卡已到终态而台账还停在 planned 时回填台账（只碰 auto 卡），见
+      `_reconcile_ledger`——不回填的话查重会把死卡永远当成"在飞"；
     * 全局在飞 ≤ MAX_GLOBAL_INFLIGHT（跨战线板统计），有卡在跑就不派新单；
     * flock 单实例、超时、审计 JSONL；不常驻、不重试、不自动合并/部署。
 
@@ -101,8 +103,13 @@ def wrapper_board(wrapper_path):
     return matched.group(1) if matched else ""
 
 
-def _card_titles(hermes_bin, board):
-    """返回当前看板可见卡标题；读不到就返回 None，调用方按失败关闭处理。"""
+def _card_rows(hermes_bin, board):
+    """返回看板可见卡的 {"title","status"} 列表；读不到就返回 None，调用方按失败关闭处理。
+
+    只取 title 不够：status 是台账回填的唯一依据。少了它，一张跑完或已熔断的卡
+    会被查重永远当成"在飞"，队首就此堵死（2026-11-08 实测 289 次 tick 只 created
+    3 张，其中 AG-15 一张挡了 24 次）。字段名按 CLI 实际输出容错，缺失即空串。
+    """
     cmd = [hermes_bin, "kanban", "--board", board, "list", "--json"]
     try:
         proc = subprocess.run(
@@ -120,7 +127,47 @@ def _card_titles(hermes_bin, board):
         doc = doc.get("tasks") or doc.get("items") or []
     if not isinstance(doc, list):
         return None, "kanban list JSON 结构未知"
-    return [str(item.get("title") or "") for item in doc if isinstance(item, dict)], None
+    rows = []
+    for item in doc:
+        if isinstance(item, dict):
+            rows.append({
+                "title": str(item.get("title") or ""),
+                "status": str(item.get("status") or item.get("state") or "").lower(),
+            })
+    return rows, None
+
+
+# 看板终态 →台账该走到的状态。done 一族必须逐级走：plan.TRANSITIONS 只认
+# planned→in_progress→review→done，跳级会被 set_status 判违规并抛 ValueError。
+_BOARD_DONE = ("done", "completed", "complete", "closed")
+_BOARD_DEAD = ("blocked", "cancelled", "canceled", "withdrawn")
+_WALK_TO_DONE = ("in_progress", "review", "done")
+
+
+def _reconcile_ledger(plan, backlog, task, board_status, dry_run=False):
+    """看板卡已终态而台账还停在 planned 时，把台账推到对应状态。返回 (old,new) 或 None。
+
+    两条收窄是有意的，不要放宽：
+      * 只碰台账仍是 `planned` 的卡——那是本脚本自己在建卡时写进去的；`in_progress`
+        及以后可能正被人驱动，机器不代裁。
+      * 只碰 `risk_level == "auto"`——confirm/human 卡离开队列要人签字锚点
+        （plan.HUMAN_SIGNED_OFF_STATES），回填不该成为绕过签字的侧门。
+    其它看板状态（running/todo/archived/空串）一律不动，留给查重按原样跳过。
+    dry_run=True 时只算不写：回填是改台账，和建卡一样属于 dry-run 不许碰的副作用。
+    """
+    if task.get("risk_level") != "auto" or task.get("status") != "planned":
+        return None
+    if board_status in _BOARD_DONE:
+        steps = _WALK_TO_DONE
+    elif board_status in _BOARD_DEAD:
+        steps = ("blocked",)
+    else:
+        return None
+    if not dry_run:
+        note = f"tick reconciled: 看板卡终态 {board_status}"
+        for step in steps:
+            plan.set_status(backlog, task["id"], step, note=note)
+    return "planned", steps[-1]
 
 
 def _division_boards(module_root):
@@ -306,16 +353,42 @@ def main(argv=None):
         _audit(audit, action="error", task=task["id"], detail="hermes not found")
         print("ERROR: 找不到 hermes 可执行文件", file=sys.stderr)
         return 1
-    titles, err = _card_titles(hermes_bin, board)
-    if titles is None:
+    rows, err = _card_rows(hermes_bin, board)
+    if rows is None:
         _audit(audit, action="error", task=task["id"], detail=f"list: {err}")
         print(f"ERROR: 读取看板失败: {err}", file=sys.stderr)
         return 1
 
-    if any(f"[{task['id']}]" in title for title in titles):
+    match = next((r for r in rows if f"[{task['id']}]" in r["title"]), None)
+    if match is not None:
+        # 回填放在全局在飞闸**之前**：它是记账不是派单，板再忙也该把死卡让位，
+        # 否则一张熔断卡会把整条队列堵到在飞闸永远读不到新队首。
+        try:
+            advanced = _reconcile_ledger(plan, backlog, task, match["status"],
+                                        dry_run=args.dry_run)
+        except ValueError as exc:
+            _audit(audit, action="error", task=task["id"], role=role,
+                   profile=profile, detail=f"reconcile: {exc}")
+            print(f"ERROR: 台账回填失败: {exc}", file=sys.stderr)
+            return 1
+        if advanced:
+            old, new = advanced
+            _audit(audit, action="reconcile_dry_run" if args.dry_run else "reconciled",
+                   task=task["id"], role=role, profile=profile, board=board,
+                   board_status=match["status"], old=old, new=new)
+            if args.dry_run:
+                print(f"DRY_RUN_RECONCILE task={task['id']} {old} -> {new}"
+                      f"（看板卡 {match['status']}，未写台账）")
+            else:
+                print(f"RECONCILED task={task['id']} {old} -> {new}"
+                      f"（看板卡 {match['status']}）")
+            # 只让队首让位，不在同一轮接着派下一张：本轮的在飞读数已过期，
+            # 且"每 tick ≤1 卡"是上面写死的边界。下一轮 tick 自然取到新队首。
+            return 0
         _audit(audit, action="skip_existing", task=task["id"], role=role,
-               profile=profile)
-        print(f"SKIP_EXISTING: {task['id']} 已有看板卡")
+               profile=profile, board_status=match["status"])
+        state = match["status"] or "状态未知"
+        print(f"SKIP_EXISTING: {task['id']} 已有看板卡（{state}）")
         return 0
 
     # 全局在飞闸：不止本板，所有战线板共用同一张 12GB 卡上的同一个推理槽，

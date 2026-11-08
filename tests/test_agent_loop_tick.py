@@ -76,13 +76,16 @@ def front(tmp_path):
     hermes = tmp_path / "hermes"
     running_file = tmp_path / "running.txt"
     running_file.write_text("", encoding="utf-8")
+    # 去重读到的看板卡（list --json）。默认空板；要造"已有卡"的测试往这里写。
+    list_file = tmp_path / "list.json"
+    list_file.write_text("[]", encoding="utf-8")
     hermes.write_text(
         "#!/usr/bin/env bash\n"
         f'echo "$*" >> "{probe}"\n'
         'board=""; prev=""\n'
         'for a in "$@"; do if [ "$prev" = "--board" ]; then board="$a"; fi; prev="$a"; done\n'
         "case \"$*\" in\n"
-        "  *list*) echo '[]' ;;\n"
+        f'  *list*) cat "{list_file}" ;;\n'
         f"  *stats*) run=$(awk -v b=\"$board\" '$1==b{{print $2}}' "
         f'"{running_file}"); printf "By status:\\n  triage    0\\n  running   %s\\n" '
         '"${run:-0}" ;;\n'
@@ -97,6 +100,8 @@ def front(tmp_path):
         "root": str(root),
         "probe": str(probe),
         "running_file": str(running_file),
+        "list_file": str(list_file),
+        "backlog": str(root / "agentops" / "loop" / "backlog.yaml"),
         "hermes_bin": str(hermes),
         "env": {
             "PATH": os.environ["PATH"],
@@ -300,3 +305,202 @@ def test_hermes_bin_returns_none_when_truly_absent(tmp_path, monkeypatch):
     monkeypatch.delenv("INSP_HERMES_BIN", raising=False)
     monkeypatch.setenv("PATH", "/nonexistent")
     assert tick._hermes_bin() is None
+
+
+def _read_bytes(path):
+    with open(path, "rb") as fh:
+        return fh.read()
+
+
+def _copy_alignment(truth, copies):
+    """真源 vs 执行点副本的逐字节对账，返回 (分叉清单, 缺件清单)。
+
+    为什么这条要存在（HC-37）：inspect 战线的 vendored 副本被就地手改成
+    `select_next(data, max_risk="confirm", profile=profile)`，而 `profile` 要到选卡
+    之后才由 owner 反推 ⇒ 每轮 cron tick 崩在 UnboundLocalError，日志里静默刷了 38 次；
+    同期 `legion_preflight` 全程 PREFLIGHT_OK、枢纽真源与另三处副本一字未变。
+    「四执行点同 md5」在 HC-30/HC-31 只是散文，没有门禁复算，所以分叉能活下来。
+    """
+    truth_bytes = _read_bytes(truth)
+    diverged, missing = [], []
+    for path in copies:
+        if not os.path.isfile(path):
+            missing.append(path)
+        elif _read_bytes(path) != truth_bytes:
+            diverged.append(path)
+    return diverged, missing
+
+
+def _registry_repos(ws_root):
+    """registry.legion.yaml 每条战线的 repo（`<ws>` 展开，全角括号后是散文，截掉）。
+
+    与 `scripts/legion_check.py::expand` 同口径；这里只取 repo 一行，免得为了拿路径
+    把整个对账脚本 import 进来。
+    """
+    repos = []
+    with open(os.path.join(HUB, "registry.legion.yaml"), encoding="utf-8") as fh:
+        for line in fh:
+            matched = re.match(r'^\s*repo:\s*"?([^"\n]+?)"?\s*$', line)
+            if matched:
+                repos.append(
+                    matched.group(1).replace("<ws>", ws_root).split("（")[0].strip())
+    return repos
+
+
+def test_diverged_vendored_copy_is_named_not_ignored(tmp_path):
+    """牙齿用例：HC-37 的原始断口当夹具，分叉必须被点名，缺件与分叉不许混成一桶。"""
+    truth = tmp_path / "hub" / "scripts" / "agent_loop_tick.py"
+    truth.parent.mkdir(parents=True)
+    truth.write_text("task = plan.select_next(data)\n", encoding="utf-8")
+
+    aligned = tmp_path / "front-a" / "host" / "agent_loop_tick.py"
+    aligned.parent.mkdir(parents=True)
+    aligned.write_text(truth.read_text(encoding="utf-8"), encoding="utf-8")
+
+    diverged_copy = tmp_path / "front-b" / "host" / "agent_loop_tick.py"
+    diverged_copy.parent.mkdir(parents=True)
+    diverged_copy.write_text(
+        'task = plan.select_next(data, max_risk="confirm", profile=profile)\n',
+        encoding="utf-8")
+
+    absent = str(tmp_path / "front-c" / "host" / "agent_loop_tick.py")
+    diverged, missing = _copy_alignment(
+        str(truth), [str(aligned), str(diverged_copy), absent])
+    assert diverged == [str(diverged_copy)]
+    assert missing == [absent]
+
+
+def test_vendored_tick_copies_are_byte_identical_to_the_hub_truth():
+    """执行点副本必须与枢纽真源逐字节相同：改真源再 re-vendor，别在副本上就地改行为。"""
+    ws_root = os.environ.get("WS_ROOT") or os.path.dirname(HUB)
+    copies = [os.path.join(repo, "host", "agent_loop_tick.py")
+              for repo in _registry_repos(ws_root)]
+    # HC-31 的第四个执行点：老 INSP 链跑的是这份，不在任何战线仓里
+    copies.append(os.path.join(
+        os.path.expanduser("~"), ".openclaw", "scripts", "agent_loop_tick.py"))
+    if not any(os.path.isfile(c) for c in copies):
+        pytest.skip(f"WS_ROOT={ws_root} 下没有任何战线副本，裸克隆无从对账")
+    diverged, _ = _copy_alignment(TICK, copies)
+    assert not diverged, (
+        "执行点副本与枢纽真源分叉（HC-37）——改 scripts/ 真源再 cp 到各战线 host/，"
+        "在副本上就地改行为会让唯一那条自动派单通道静默死掉：\n  " + "\n  ".join(diverged))
+
+
+# --- 台账回填：按标题查重不能把终态卡永远当成"在飞" ---------------------------
+#
+# 现网读数（2026-11-08，inspect 战线）：289 次 tick 只 created 3 张卡，其中 AG-15
+# 一张就 skip_existing 了 24 次。根因不是闸太紧，是台账只进不出——tick 建卡时写
+# backlog→planned，此后没有任何东西把它往前推，而 select_next 只认 backlog/planned，
+# 于是这张卡永远是队首、按标题查重永远命中，整条自动派单通道就地死锁。
+# 板面上 blocked=31 就是这么攒出来的：熔断的卡既不离开台账队列，也没人回填。
+
+
+def _board_cards(front, *cards):
+    with open(front["list_file"], "w", encoding="utf-8") as fh:
+        json.dump([{"id": f"t_{i:08x}", "title": title, "status": status}
+                   for i, (title, status) in enumerate(cards)], fh, ensure_ascii=False)
+
+
+def _ledger_field(front, key):
+    for line in open(front["backlog"], encoding="utf-8"):
+        if line.startswith(f"    {key}: "):
+            return line.split(":", 1)[1].strip()
+    return ""
+
+
+def _set_ledger_field(front, key, value):
+    path = front["backlog"]
+    text = open(path, encoding="utf-8").read()
+    old = f"    {key}: {_ledger_field(front, key)}\n"
+    assert old in text, f"台账里没有 {old!r} 这一行，改不动"
+    open(path, "w", encoding="utf-8").write(text.replace(old, f"    {key}: {value}\n", 1))
+
+
+ZZ_TITLE = "[ZZ-01][engineer] 给假战线派一张最小的 auto 卡以验证 tick 的看板一致性"
+
+
+def test_terminal_board_card_reconciles_ledger_instead_of_shadowing_queue(front):
+    """看板卡 done ⇒ 台账逐级走到 done，且绝不因此建第二张卡。"""
+    _board_cards(front, (ZZ_TITLE, "done"))
+    result = _run_tick(front, [])
+    assert result.returncode == 0, result.stderr
+    assert "RECONCILED task=ZZ-01 planned -> done" in result.stdout
+    assert _ledger_field(front, "status") == "done"
+    assert [r["action"] for r in _audit_rows(front)] == ["reconciled"]
+    assert not os.path.exists(front["probe"] + ".wrapper"), "回填是记账，不该建卡"
+
+
+def test_blocked_board_card_marks_ledger_blocked_with_reason(front):
+    """看板卡熔断 ⇒ 台账 blocked。note 是 plan.set_status 强制的，缺了就抛。"""
+    _board_cards(front, (ZZ_TITLE, "blocked"))
+    result = _run_tick(front, [])
+    assert result.returncode == 0, result.stderr
+    assert _ledger_field(front, "status") == "blocked"
+    row = _audit_rows(front)[0]
+    assert (row["action"], row["board_status"], row["old"], row["new"]) == (
+        "reconciled", "blocked", "planned", "blocked")
+
+
+def test_reconcile_happens_before_the_inflight_gate(front):
+    """板再忙也要让死卡让位。
+
+    牙齿：回填若被挪到在飞闸之后，熔断卡就永远堵在队首——闸读不到新队首，
+    队列死锁正是这条要防的。把顺序改掉，本用例立刻红。
+    """
+    _board_cards(front, (ZZ_TITLE, "done"))
+    with open(front["running_file"], "w", encoding="utf-8") as fh:
+        fh.write("fake-zy 1\n")
+    result = _run_tick(front, [])
+    assert result.returncode == 0, result.stderr
+    assert "RECONCILED" in result.stdout
+    assert "SKIP_GLOBAL_INFLIGHT" not in result.stdout
+    assert _ledger_field(front, "status") == "done"
+
+
+def test_dry_run_computes_the_reconcile_without_writing_the_ledger(front):
+    """牙齿：dry-run 只许打印与写审计；回填台账和建卡一样，都是它不许碰的副作用。"""
+    _board_cards(front, (ZZ_TITLE, "done"))
+    result = _run_tick(front, ["--dry-run"])
+    assert result.returncode == 0, result.stderr
+    assert "DRY_RUN_RECONCILE task=ZZ-01 planned -> done" in result.stdout
+    assert "未写台账" in result.stdout
+    assert _ledger_field(front, "status") == "planned", "dry-run 动了台账"
+    assert [r["action"] for r in _audit_rows(front)] == ["reconcile_dry_run"]
+    assert not os.path.exists(front["probe"] + ".wrapper")
+
+
+@pytest.mark.parametrize("risk", ["confirm", "human"])
+def test_machine_never_reconciles_a_card_that_needs_human_signoff(front, risk):
+    """牙齿：confirm/human 卡离开队列要人签字锚点，回填不许成为绕过签字的侧门。
+
+    human 卡其实连 select_next 都进不来（max_risk="confirm"），一并钉住是为了
+    以后谁放宽选卡档位时，这条边界不会跟着悄悄消失。
+    """
+    _set_ledger_field(front, "risk_level", risk)
+    _board_cards(front, (ZZ_TITLE, "done"))
+    result = _run_tick(front, [])
+    assert result.returncode == 0, result.stderr
+    assert "RECONCILED" not in result.stdout
+    assert _ledger_field(front, "status") == "planned", f"{risk} 卡被机器收口了"
+
+
+@pytest.mark.parametrize("ledger_status,board_status", [
+    ("backlog", "done"),      # 人把它退回队列了，机器不代裁
+    ("planned", "running"),   # 正在跑，不是终态
+    ("planned", ""),          # CLI 没给 status，宁可不填也不猜
+])
+def test_only_a_planned_auto_card_at_board_terminal_state_is_reconciled(
+        front, ledger_status, board_status):
+    """牙齿：回填的准入面只有「台账 planned + auto + 看板终态」这一格。
+
+    任一条放宽都会让机器去改人正在驱动的台账，或在状态未知时凭标题猜结局。
+    """
+    if ledger_status != "planned":
+        _set_ledger_field(front, "status", ledger_status)
+    _board_cards(front, (ZZ_TITLE, board_status))
+    result = _run_tick(front, [])
+    assert result.returncode == 0, result.stderr
+    assert "RECONCILED" not in result.stdout
+    assert _ledger_field(front, "status") == ledger_status
+    assert [r["action"] for r in _audit_rows(front)] == ["skip_existing"]
+
