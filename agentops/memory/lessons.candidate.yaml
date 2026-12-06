@@ -156,3 +156,14 @@ lessons:
   expires_at: '2027-05-06'
   scope: ingestion_identity
   status: active
+- id: L-19
+  symptom: "换模型做对照时只数「协议类失败率」会得出 qwen 更可靠（0% vs 33%），而真相是两边的失败性质相反：一方拒绝照抄给定字面量（当场看得见），另一方把施工单里的话原样写进 EVIDENCE（格式完全合规、内容全假，验收侧看不出来）"
+  root_cause: "验收读数只有一栏。拒绝、结构不合规、参数臆断、伪证这四类失败混在一个分母里，而只有伪证是「看起来通过」的——它在无工具的执行端上尤其容易发生，因为「我看到了」和「有人告诉我」在回报里长得一样"
+  fix: "证据行必须带施工单之外的读数才能算证据：scripts/evidence_lint.py 把「每个事实载荷都能在施工单原文里逐字找到、且行内没有任何新观测标记」判为 PLAGIARIZED（退出码 1）；参数缺省一律 blocked 不许猜；四类失败分开计，不合并成一个协议类失败率"
+  evidence_path: "scripts/evidence_lint.py"
+  case: "tests/test_evidence_lint.py::test_evidence_copied_from_brief_is_flagged; ::test_evidence_with_new_reading_passes; ::test_report_without_evidence_line_is_unparseable; ::test_evidence_mentioning_nothing_from_brief_passes"
+  commit: HEAD
+  expires_at: '2027-06-07'
+  scope: evidence_hygiene
+  status: active
+  note: "实测分类正确：qwen 的 B 卡回报判 PLAGIARIZED（rc=1）、grok 无工具时的拒答判 NO_EVIDENCE（rc=2）、grok 在有工具的运行时里给的 ls 读数判 OK（rc=0）。样本量 3 张探针卡只出方向不出比率"
