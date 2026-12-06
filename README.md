@@ -228,7 +228,8 @@ python3 scripts/verify_card_execution.py --board <slug>                         
 `hermes_board` 现在解析五类源（codex / qoder / openclaw / hermes / oagent），统一成 `Event` + `SessionDoc`
 （`hermes_board/adapters/base.py`）。接 Grok Build 就是新加一个 adapter：先 `python3 -m hermes_board sources` 盘点会话目录，
 再按转录型（jsonl）或事件流（segments）落一个同名模块，派生层（状态收口、错误归因、KPI）不用改。
-**这一条还没做**，当前看板里没有 Grok 的任何数据。
+**这一条还没做**，当前看板里没有 Grok 的任何数据；验证路径与判据登记在
+[#1](https://github.com/ecuzucom/xinda_hermes_agent/issues/1)。
 
 ## 任务卡法典（核心抽象）
 
