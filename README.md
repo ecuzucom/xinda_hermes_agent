@@ -234,6 +234,19 @@ python3 scripts/verify_card_execution.py --board <slug>                         
 想直接开工：`templates/grok-migration.example.yaml` 是成套的三张卡——先证明后端跑通且取证无漂移，
 再做 qwen/Grok 同批卡对照，结论成立才接看板 adapter。复制进 `projects/<id>/backlog.yaml` 再派单。
 
+### 三、没有 CLI 的执行端：把它当施工单消费者
+
+Grok Bot 这类「自带一台电脑」的 agent 没有可编程入口，只能读一段自然语言。硬接就得解析它私有的会话存储，
+那是反编译别人的客户端，不是集成。所以走第三条：**卡是唯一真源，施工单是卡的投影**。
+
+```bash
+python3 scripts/sand_brief.py --backlog projects/<id>/backlog.yaml --card T-XXX --out agentops/runs/T-XXX/brief.md
+```
+
+它把 objective / constraints / allowed_paths / acceptance 原样搬进一份作业书，并规定回报格式（判据 → 证据路径）；
+回来之后仍由 `scripts/verify_card_execution.py` 和卡上的 acceptance 判通过，**不采信对话里的自述**。
+换执行端因此不改治理口径——这正是本仓唯一承诺的那件事。
+
 ## 任务卡法典（核心抽象）
 
 | 字段 | 语义 |
