@@ -247,6 +247,10 @@ python3 scripts/sand_brief.py --backlog projects/<id>/backlog.yaml --card T-XXX 
 回来之后仍由 `scripts/verify_card_execution.py` 和卡上的 acceptance 判通过，**不采信对话里的自述**。
 换执行端因此不改治理口径——这正是本仓唯一承诺的那件事。
 
+**这一格的边界（2026-12-07 真机验收）**：施工单是文字，不是沙箱。实测执行端会在 `allowed_paths` 之外
+建自己的工作副本——真正拦得住的是 `guard`，不是一段 prompt。它每跑一条本机命令还要人点一次确认，
+所以定位只能是**人在环**：人贴施工单、人批权限、回来由脚本对账，别把它写进无人值守的派单链。
+
 ## 任务卡法典（核心抽象）
 
 | 字段 | 语义 |
