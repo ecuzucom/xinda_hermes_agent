@@ -1,8 +1,19 @@
 # hermes-agent — Agent 军团科学管理框架
 
+> **一句话**：让 AI agent 军团长期接管一个真实软件项目，靠的不是更强的模型，而是可机判的施工制度——
+> 任务卡是唯一入口，`allowed_paths` 是写范围的硬边界，TDD 门禁决定能不能合并，教训库挡住同一个坑踩第二次。
+
+**60 秒版**
+
+- **是什么**：零第三方依赖的 Python 治理框架。v1 `agentops/` 单人闭环（卡 + 守卫 + 评测 + 教训），v2 `agentops_hub/` 多项目自迭代中枢，`hermes_board/` 只读看板把各 CLI 会话变成失败率与归因。
+- **凭什么是这套**：结论来自 26MB agent 会话事件审计——**45.7% 的失败是协议类越界**，所以规则落在路径级、且每条都能被脚本判红，不是流程口号。
+- **怎么验**：`bash scripts/all_gate.sh` 一条命令串起脱敏扫描 → pytest → 两套守卫评测 → 战线对账 → 开工预检，对外承诺的符号是 `ALL_GATE_OK`。
+- **怎么接自己的项目**：`docs/07-adoption-guide.md`；想换推理后端到 Grok，见 [用 Grok 跑这套框架](#用-grok-跑这套框架)。
+
 把「多智能体持续接管软件项目研发」做成一套可复制的工程框架：**任务卡驱动、路径守卫、TDD 门禁、教训沉淀、cron 自迭代**。
 框架本身不含业务代码；它在三个生产战线（ROS 2 机器人 / Spring Boot 电商单体 / Java17 微服务）上被使用，
 逐项目实测勘察见 [`docs/08_四项目勘察事实清单_Phase2.md`](docs/08_四项目勘察事实清单_Phase2.md)。
+
 > **对外发布口径（2026-11-05 人类裁定，见 `NOTICE` 与 `docs/11` §1 B1-3）**：本仓**含**真实战线的目录名、
 > 策略路径模式与门禁命令——它们以治理示例形态保留，用于说明某条规则为何存在；仓内**不含**这些项目的
 > 源码、配置、SQL、凭据或任何可寻址的主机信息。`check_privacy.py` 不查业务模块名，
@@ -63,7 +74,7 @@ docs/                # 规范层 01~07 + 09-glossary + adr/；记录层 00_~10_�
 
 ## 快速开始
 
-**只有这一条命令是对外承诺的门禁**，干净克隆即可跑通（不依赖任何本机配置）：
+**只有这一条命令是对外承诺的门禁**，干净克隆 + 一份 `projects.yaml` 接线即可跑通（模板在 `templates/`，本机绝对路径不入库）：
 
 ```bash
 bash scripts/all_gate.sh        # → ALL_GATE_OK
@@ -89,6 +100,10 @@ LEGION_OK divisions=3 drift=0
 PREFLIGHT_OK divisions=3
 ALL_GATE_OK
 ```
+
+> **在别人机器上会停在哪**：`all_gate.sh` 最后两步要读本机接线的 `projects.yaml` 与三条战线的台账
+> （都在仓外的工作目录里，绝对路径不入库）。现场文件不在时，前四步照样绿，`PREFLIGHT_OK` 必然红——
+> 那不是回归，是「台账不存在」。这条断口的成因与补齐顺序写在 `docs/07-adoption-guide.md`「全新克隆的已知断口」。
 
 想只复算其中一项：
 
@@ -175,6 +190,45 @@ PYTHONPATH=. python3 -m oagent reflect --session last --db state/board.db      #
 PYTHONPATH=. python3 -m oagent lessons --status candidate --db state/board.db # 查看待审经验
 PYTHONPATH=. python3 -m oagent lessons --approve LESSON_ID --db state/board.db # 人工晋升 → 重建 promoted.md
 ```
+
+## 用 Grok 跑这套框架
+
+框架不绑模型：守卫、卡库、门禁、看板只认**事件与文件**，不认是谁在推理。换成 Grok，改的是「谁来干」这一层，
+治理口径一条都不用动。下面两条路径，一条今天能接，一条是路线图——写在这里是为了让路径可被复算，不把计划说成现状。
+
+### 一、模型层：把执行端的推理换成 Grok API
+
+`hermes_dispatch` 派出去的卡由 Hermes CLI 执行，Hermes 的模型段走 OpenAI 兼容协议
+（见 `scripts/hermes_config.example.yaml`：`provider: custom` + `base_url`）。把端点指向 Grok 的兼容接口即可：
+
+```yaml
+model:
+  default: "grok-4.6"          # 按你账号可用的版本填
+  provider: custom             # Hermes 0.22.4 的 provider 校验列表里没有 xai，OpenAI 兼容端点一律走 custom
+  base_url: "https://api.x.ai/v1"
+  api_key: "<从环境变量注入，勿入库>"   # secret_scan 是 all_gate.sh 第一步，硬编码会被拦
+  context_length: 131072       # Hermes 0.22.4 有 64000 硬门槛，低于即 raise
+```
+
+换完按这张顺序自查，别只看「没报错」：
+
+```bash
+python3 -m hermes_dispatch submit --board <slug> --assignee <role> --title <text> --dry-run  # 先空跑，确认参数白名单
+python3 -m hermes_dispatch status --board <slug> --card <task_id>                            # 卡是不是真在跑
+python3 scripts/verify_card_execution.py --board <slug>                                      # 状态声明 vs 运行事实
+```
+
+第一张卡请开 `risk_level: human`（只出报告），确认卡在 `allowed_paths` 内取证、产物落进 `agentops/runs/<CARD>/` 之后再放 `auto`。
+
+**口径**：本仓 CI 不含任何模型凭据，`pytest` 里没有一次真实调用——上面是接入口径与 Hermes 侧配置形态，
+不是「clone 下来就能复算已验证」的结论。
+
+### 二、执行端：把 Grok Build 的会话接进看板（未实现）
+
+`hermes_board` 现在解析五类源（codex / qoder / openclaw / hermes / oagent），统一成 `Event` + `SessionDoc`
+（`hermes_board/adapters/base.py`）。接 Grok Build 就是新加一个 adapter：先 `python3 -m hermes_board sources` 盘点会话目录，
+再按转录型（jsonl）或事件流（segments）落一个同名模块，派生层（状态收口、错误归因、KPI）不用改。
+**这一条还没做**，当前看板里没有 Grok 的任何数据。
 
 ## 任务卡法典（核心抽象）
 
