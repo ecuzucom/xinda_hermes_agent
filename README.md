@@ -231,6 +231,9 @@ python3 scripts/verify_card_execution.py --board <slug>                         
 **这一条还没做**，当前看板里没有 Grok 的任何数据；验证路径与判据登记在
 [#1](https://github.com/ecuzucom/xinda_hermes_agent/issues/1)。
 
+想直接开工：`templates/grok-migration.example.yaml` 是成套的三张卡——先证明后端跑通且取证无漂移，
+再做 qwen/Grok 同批卡对照，结论成立才接看板 adapter。复制进 `projects/<id>/backlog.yaml` 再派单。
+
 ## 任务卡法典（核心抽象）
 
 | 字段 | 语义 |

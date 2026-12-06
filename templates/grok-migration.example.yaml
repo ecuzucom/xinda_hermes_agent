@@ -1,0 +1,98 @@
+# Grok 迁移卡组 —— 执行端从本地 qwen 切到 Grok API
+# ------------------------------------------------------------
+# 定位: 把 README「用 Grok 跑这套框架」与 issue #1 的验证路径落成可派单的卡。
+#       本文件是**模板**，不是某个项目的现场卡库：复制进 projects/<id>/backlog.yaml 再派。
+# 约定: priority 数字越大越急；前置卡的 priority 必须严格大于依赖它的后卡（plan.py 会拒）。
+#       三张卡的顺序是刻意的——没跑通 001，002 的对照数据没有意义；002 结论不成立，003 不该开工。
+# 校验: PYTHONPATH=. python3 -m agentops_hub.plan --file templates/grok-migration.example.yaml --check
+# ------------------------------------------------------------
+version: "1.0"
+updated: "2026-12-07"
+project: grok-migration
+
+tasks:
+  # ── 001：先证明模型层能跑通，且产物可取证 ──
+  - id: T-GROK-MODEL-001
+    objective: 用一张 human 级卡跑通 Grok 后端，确认产物落盘且状态与运行事实一致
+    status: backlog
+    risk_level: human
+    owner: engineer
+    approval: 需要人先确认 api key 只走环境变量、不落盘
+    priority: 9
+    depends_on: []
+    lane: local
+    inputs:
+      - scripts/hermes_config.example.yaml（model 段：provider / base_url / context_length）
+      - docs/14-task-dispatch-and-execution-view.md（status / verify 的读数口径）
+    constraints:
+      - 只改本机 ~/.hermes/config.yaml，不改仓内任何文件；凭据零入库
+      - 仅出报告，不动业务代码；risk_level 保持 human
+      - base_url 与 api_key 只从环境注入，禁止写进任何提交
+    acceptance:
+      - python3 -m hermes_dispatch status --board <slug> --card <task_id> 能读到运行中的卡
+      - python3 scripts/verify_card_execution.py --board <slug> 退出码 0（无漂移）
+      - 产物落在 agentops/runs/<CARD>/ 下且可复算
+    evidence:
+      - agentops/runs/<CARD>/
+      - verify_card_execution 的输出（贴进卡 note，不贴 key）
+    allowed_paths:
+      - agentops/runs/
+
+  # ── 002：同批卡在 qwen 与 Grok 上对照，判据只有一条 —— 协议类失败率 ──
+  - id: T-GROK-AB-002
+    objective: 同批三张等价卡在 qwen 与 Grok 上各跑一次，量化协议类失败率与成本差
+    status: backlog
+    risk_level: confirm
+    owner: engineer
+    approval: none
+    priority: 7
+    depends_on:
+      - T-GROK-MODEL-001
+    lane: complex
+    inputs:
+      - agentops/runs/（001 已产出的取证目录）
+      - PYTHONPATH=. python3 -m hermes_board kpi 的当前读数
+    constraints:
+      - 两组的卡必须等价（同 objective / 同 allowed_paths / 同 acceptance），否则数据不可比
+      - 只记录四项：协议类失败次数、allowed_paths 拦截命中数、单卡墙钟时间、token 成本
+      - 结论不成立就写进教训库并结案，不为了"支持新模型"重开
+    acceptance:
+      - 六次运行（3 卡 × 2 后端）的读数全部落盘，缺一次即未完成
+      - 给出一句话结论：协议类失败率是升、是降、还是无差别
+      - 结论与四项原始读数一起写进 agentops/memory/lessons.example.yaml 的同构条目（候选态）
+    evidence:
+      - agentops/runs/<CARD>/ab-qwen/
+      - agentops/runs/<CARD>/ab-grok/
+    allowed_paths:
+      - agentops/runs/
+      - agentops/memory/
+
+  # ── 003：结论成立才接看板 adapter；派生层不许动 ──
+  - id: T-GROK-BOARD-003
+    objective: 新增 hermes_board 的 Grok Build 适配器，把会话归一成 Event/SessionDoc
+    status: backlog
+    risk_level: confirm
+    owner: engineer
+    approval: none
+    priority: 5
+    depends_on:
+      - T-GROK-AB-002
+    lane: complex
+    inputs:
+      - hermes_board/adapters/base.py（Event / SessionDoc / tool_kind 契约）
+      - PYTHONPATH=. python3 -m hermes_board sources 的盘点输出
+    constraints:
+      - 只新增 adapters/grok.py 与登记项，派生层（states / errors / kpi）不得改动
+      - 解析器只读，不创建/改写/删除源文件；符号链接逃逸一律拒绝
+      - 没有真实样本前不写假样本冒充实测
+    acceptance:
+      - 新 adapter 的用例与既有五类源同构（allow/deny 两类都要有）
+      - PYTHONPATH=. python3 -m hermes_board ingest --cli grok 在真实目录上跑通且不吞异常
+      - bash scripts/all_gate.sh 仍输出 ALL_GATE_OK
+    evidence:
+      - tests/test_extract.py 的新增分支
+      - agentops/runs/<CARD>/gate.log
+    allowed_paths:
+      - hermes_board/adapters/
+      - hermes_board/sources.py
+      - tests/
