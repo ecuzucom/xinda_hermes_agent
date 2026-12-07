@@ -110,6 +110,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--card", help="卡 ID，例如 T-GROK-MODEL-001")
     p.add_argument("--out", help="写到文件而不是 stdout")
     p.add_argument("--list", action="store_true", help="只列出卡库里的卡")
+    p.add_argument("--check-report", metavar="PATH",
+                   help="拿这份回报回来对账：证据不许是施工单的回声（委托 evidence_lint）")
     args = p.parse_args(argv)
 
     path = Path(args.backlog)
@@ -133,7 +135,27 @@ def main(argv: list[str] | None = None) -> int:
         print(f"WROTE {out}")
     else:
         sys.stdout.write(text)
-    return 0
+    if not args.check_report:
+        return 0
+
+    # 回报对账：施工单是刚渲染出来的这份 text，回报来自执行端。
+    # 退出码沿用 evidence_lint 的口径（0 通过 / 1 伪证 / 2 无法体检），
+    # 不与 sand_brief 自己的 0/2/3 混用：调用方要能分清"施工单出错"和"回报不干净"。
+    try:
+        from evidence_lint import lint
+    except ImportError:  # 直接跑脚本时 scripts/ 不在 sys.path
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from evidence_lint import lint
+    try:
+        report = Path(args.check_report).read_text(encoding="utf-8")
+    except OSError as exc:
+        print(f"回报读不到：{exc}", file=sys.stderr)
+        return 2
+    rc, lines = lint(text, report)
+    stream = sys.stdout if rc == 0 else sys.stderr
+    for line in lines:
+        print(line, file=stream)
+    return rc
 
 
 if __name__ == "__main__":

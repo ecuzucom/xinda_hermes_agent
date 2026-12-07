@@ -255,7 +255,9 @@ python3 scripts/sand_brief.py --backlog projects/<id>/backlog.yaml --card T-XXX 
 退出码也真，只是 `EVIDENCE` 里那几个文件名全是从施工单上抄的，它根本没有工具、没看过那个目录。
 这种回报在验收侧是"过"的。所以要有一条硬判据：证据行必须带来施工单之外的读数
 （字节数、mtime、退出码、耗时），否则不算证据。`scripts/evidence_lint.py` 把这条判据变成退出码，
-按 `--brief` 与 `--report` 两个入参跑，写进日志里那句判词是 `EVIDENCE_LINT_OK`。
+按 `--brief` 与 `--report` 两个入参跑，写进日志里那句判词是 `EVIDENCE_LINT_OK`；
+在施工单这一侧，`scripts/sand_brief.py --check-report <回报>` 直接把这个对账接上，
+所以"贴施工单 → 收回报 → 对账"是一条命令的事。
 
 ## 任务卡法典（核心抽象）
 

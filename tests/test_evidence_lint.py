@@ -78,3 +78,54 @@ def test_missing_input_is_exit_2(tmp_path):
          "--report", str(tmp_path / "nope2.md")],
         capture_output=True, text=True)
     assert proc.returncode == 2
+
+def test_payload_does_not_swallow_adjacent_chinese():
+    """回归：第一版载荷正则用 \\w，unicode 下把"路径+紧邻汉字"粘成一个载荷，
+    那一项在施工单里当然找不到 ⇒ 伪证被判成通过。体检工具自己也会"看起来通过"。"""
+    sys.path.insert(0, str(WS / "scripts"))
+    import evidence_lint
+
+    marks = evidence_lint.payloads("/tmp/hermes-ab/包含 A.txt")
+    assert "/tmp/hermes-ab/包含" not in marks, marks
+    assert "包含" not in "".join(marks).replace("/tmp/hermes-ab/", ""), marks
+    assert "A.txt" in marks
+
+
+def test_sand_brief_check_report_flags_plagiarism(tmp_path):
+    """施工单与回报成对输入 —— 这是 evidence_lint 进入工作流的那个口子。"""
+    backlog = tmp_path / "backlog.yaml"
+    backlog.write_text(
+        "version: '1.0'\nproject: probe\ntasks:\n"
+        "  - id: T-PROBE\n    objective: 探针\n    allowed_paths:\n      - agentops/runs/\n",
+        encoding="utf-8")
+    report = tmp_path / "report.md"
+    report.write_text(
+        # 证据行只复述了施工单 allowed_paths 里那一项，没带来任何新读数
+        "CARD: T-PROBE\nSTATUS: done\nEVIDENCE: agentops/runs/ 是空的\nCHANGED: 无\n",
+        encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, str(WS / "scripts" / "sand_brief.py"),
+         "--backlog", str(backlog), "--card", "T-PROBE",
+         "--check-report", str(report)],
+        capture_output=True, text=True)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "PLAGIARIZED" in proc.stderr
+
+
+def test_sand_brief_check_report_passes_on_new_reading(tmp_path):
+    backlog = tmp_path / "backlog.yaml"
+    backlog.write_text(
+        "version: '1.0'\nproject: probe\ntasks:\n"
+        "  - id: T-PROBE\n    objective: 探针\n    allowed_paths:\n      - agentops/runs/\n",
+        encoding="utf-8")
+    report = tmp_path / "report.md"
+    report.write_text(
+        "CARD: T-PROBE\nSTATUS: done\nEVIDENCE: agentops/runs 下有 3 个文件，共 4096 字节\nCHANGED: 无\n",
+        encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, str(WS / "scripts" / "sand_brief.py"),
+         "--backlog", str(backlog), "--card", "T-PROBE",
+         "--check-report", str(report)],
+        capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "EVIDENCE_LINT_OK" in proc.stdout
