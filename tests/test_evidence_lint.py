@@ -129,3 +129,47 @@ def test_sand_brief_check_report_passes_on_new_reading(tmp_path):
         capture_output=True, text=True)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "EVIDENCE_LINT_OK" in proc.stdout
+
+
+BLOCK_BRIEF = """## 硬边界
+**可写路径**（除这些之外一律不许写，越界即作废）：agentops/runs/
+## 完成判据
+- 产物落在 agentops/runs/<CARD>/ 下且可复算
+"""
+
+# 块式回报（sand_brief.py 自己要求的就是这种写法）：条目只是把施工单复述一遍
+BLOCK_PLAGIARIZED = """CARD: T-PROBE-D
+STATUS: done
+EVIDENCE:
+- 产物落在 agentops/runs/<CARD>/ 下且可复算 → agentops/runs/ 已就绪
+CHANGED:
+- 无
+"""
+
+# 块式回报，每条都带了施工单里没有的读数
+BLOCK_OBSERVED = """CARD: T-PROBE-D
+STATUS: blocked
+EVIDENCE:
+- 产物落在 agentops/runs/<CARD>/ 下且可复算 → agentops/runs 下有 0 个文件，0 字节
+CHANGED:
+- 无
+BLOCKED_REASON: 没有可复算产物
+"""
+
+
+def test_block_form_plagiarism_is_flagged(tmp_path):
+    """沙箱：sand_brief 产出的回报格式是块式，解析器必须认得。
+
+    第一版只认 `EVIDENCE: xxx` 单行，遇到自己产出的格式直接判 NO_EVIDENCE——
+    体检仪读不懂它服务的那个格式。
+    """
+    proc = _run(tmp_path, BLOCK_BRIEF, BLOCK_PLAGIARIZED)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "PLAGIARIZED" in proc.stderr
+
+
+def test_block_form_with_readings_passes(tmp_path):
+    proc = _run(tmp_path, BLOCK_BRIEF, BLOCK_OBSERVED)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "EVIDENCE_LINT_OK" in proc.stdout
+    assert "items=1" in proc.stdout

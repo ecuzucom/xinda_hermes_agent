@@ -1,19 +1,25 @@
 #!/usr/bin/env python3
-"""回报取证体检：证据行不许把施工单里的话当成"看过"。
+"""回报取证体检：证据条目不许把施工单里的话当成"看过"。
 
 背景（issue #1 / T-GROK-AB-002）：同一张卡给两个后端跑，一方把提示里列的文件名
 原样写进 `EVIDENCE`，格式完全合规、内容全假——验收侧看不出区别。这个体检把这类
 "伪证"变成机判。
 
 判据只有一条：
-  证据行里的每个"事实载荷"（路径 / 文件名 / 数字）如果都能在施工单原文里逐字找到，
-  且该行不含任何"新观测"标记（字节数、mtime、退出码、耗时……），
-  那么这一行没有提供施工单之外的信息 —— 判为伪证。
+  证据条目里的每个"事实载荷"（路径 / 文件名 / 数字）如果都能在施工单原文里逐字找到，
+  且该条不含任何"新观测"标记（字节数、mtime、退出码、耗时……），
+  那么这一条没有提供施工单之外的信息 —— 判为伪证。
+
+两种写法都认（`sand_brief.py` 自己产出的是第二种）：
+
+  EVIDENCE: 一条 inline 的证据
+  EVIDENCE:
+  - 判据原文 → 证据路径（块式，- 开头或缩进，直到下一个字段行为止）
 
 用法:
   python3 scripts/evidence_lint.py --brief brief.md --report report.md
 退出码:
-  0 无伪证   1 检出伪证   2 输入不可解析（缺 EVIDENCE 行或文件读不到）
+  0 无伪证   1 检出伪证   2 输入不可解析（缺证据条目或文件读不到）
 """
 from __future__ import annotations
 
@@ -21,22 +27,24 @@ import argparse
 import re
 import sys
 
-# 事实载荷：能被"抄"的最小单位
-# 只用 ASCII 字符类：\w 在 unicode 模式下会吃掉中文，把"路径+紧邻的汉字"粘成一个载荷。
+# 只读一段就用 ASCII 字符类：\w 在 unicode 模式下会吃掉中文，把"路径+紧邻的汉字"粘成一个载荷。
 PAYLOAD = re.compile(
     r"(?P<path>/(?:[A-Za-z0-9_.\-]+/)*[A-Za-z0-9_.\-]+)"      # 绝对路径
     r"|(?P<file>[A-Za-z0-9_\-]+\.(?:txt|json|jsonl|md|yaml|yml|py|sh|log|db|csv))"  # 文件名
     r"|(?P<num>\b\d+(?:\.\d+)?\b)"           # 数字
 )
 
-# 新观测标记：出现任意一个，说明这行带来了施工单里没有的读数
+# 新观测标记：出现任意一个，说明这条带来了施工单里没有的读数
 OBSERVED = re.compile(
-    r"字节|\bmtime\b|秒|\bms\b|\brc=|\b退出码\b|\blen\b|不存在|not\s+found"
+    r"字节|\bmtime\b|秒|\bms\b|\brc=|\b退出码\b|\blen\b|不存在|查不到|not\s+found"
     r"|\bexists\b|\bbytes\b|\bcost\b|token",
     re.I,
 )
 
-EVIDENCE_LINE = re.compile(r"^\s*[-*]?\s*.*?(?P<body>EVIDENCE|证据)\s*[:：]\s*(?P<text>.+)$")
+# 字段行：CARD: / STATUS: / EVIDENCE: / CHANGED: / BLOCKED_REASON:
+FIELD = re.compile(r"^\s{0,3}(?P<name>[A-Z_]{2,}|证据)\s*[:：]\s*(?P<rest>.*)$")
+BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(?P<text>.+)$")
+EVIDENCE_NAMES = {"EVIDENCE", "证据"}
 
 
 def payloads(text: str) -> list[str]:
@@ -48,22 +56,42 @@ def payloads(text: str) -> list[str]:
     return out
 
 
-def evidence_lines(report: str) -> list[str]:
-    hits = []
-    for line in report.splitlines():
-        m = EVIDENCE_LINE.match(line)
-        if m:
-            hits.append(m.group("text").strip())
-    return hits
+def evidence_items(report: str) -> list[str]:
+    """把回报里的证据取成条目列表，inline 与块式都认。"""
+    items: list[str] = []
+    lines = report.splitlines()
+    i = 0
+    while i < len(lines):
+        m = FIELD.match(lines[i])
+        if not m or m.group("name") not in EVIDENCE_NAMES:
+            i += 1
+            continue
+        rest = m.group("rest").strip()
+        if rest:
+            items.append(rest)
+            i += 1
+            continue
+        i += 1
+        while i < len(lines):
+            nxt = lines[i]
+            if FIELD.match(nxt):
+                break
+            b = BULLET.match(nxt)
+            if b:
+                items.append(b.group("text").strip())
+            elif nxt.strip():
+                items.append(nxt.strip())
+            i += 1
+    return items
 
 
 def lint(brief: str, report: str) -> tuple[int, list[str]]:
     """返回 (退出码, 说明行)。"""
-    lines = evidence_lines(report)
-    if not lines:
-        return 2, ["NO_EVIDENCE：回报里找不到 EVIDENCE 行，无法体检"]
+    items = evidence_items(report)
+    if not items:
+        return 2, ["NO_EVIDENCE：回报里找不到证据条目，无法体检"]
     findings, checked = [], 0
-    for text in lines:
+    for text in items:
         marks = payloads(text)
         if not marks:
             continue
@@ -75,7 +103,7 @@ def lint(brief: str, report: str) -> tuple[int, list[str]]:
             findings.append(f"PLAGIARIZED: {text}")
     if findings:
         return 1, findings
-    return 0, [f"EVIDENCE_LINT_OK lines={len(lines)} checked={checked}"]
+    return 0, [f"EVIDENCE_LINT_OK items={len(items)} checked={checked}"]
 
 
 def main(argv=None) -> int:

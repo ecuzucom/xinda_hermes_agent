@@ -172,9 +172,9 @@ lessons:
   root_cause: "载荷正则用 \\w 写，unicode 模式下 \\w 吃中文，把「路径+紧邻汉字」粘成一个载荷（/tmp/hermes-ab/包含）；这个词在施工单里当然找不到，于是命中率算成 0/1，判 PLAGIARIZED 的分支永远不进。工具越像体检仪，越没人怀疑它自己的读数"
   fix: "载荷一律用显式 ASCII 字符类；并且给体检仪自己加一条回归用例，直接断言 payloads('/tmp/a/包含') 里不得出现中文，而不是只靠端到端样本碰运气——端到端样本只能证明「这一份样本没踩到」，断言正则边界才能证明「这一类输入都不会踩到」"
   evidence_path: "tests/test_evidence_lint.py"
-  case: "tests/test_evidence_lint.py::test_payload_does_not_swallow_adjacent_chinese; ::test_evidence_copied_from_brief_is_flagged"
+  case: "tests/test_evidence_lint.py::test_payload_does_not_swallow_adjacent_chinese; ::test_evidence_copied_from_brief_is_flagged; ::test_block_form_plagiarism_is_flagged"
   commit: HEAD
   expires_at: '2027-06-07'
   scope: tooling_selfcheck
   status: active
-  note: "同类风险清单：任何用 \\w/\\d 做边界判断的解析器都可能在 CJK 相邻处静默改变粒度；写这类判据时必须有一条只断言边界、不依赖端到端样本的用例"
+  note: "同一轮里踩了两次：正则粒度是一处，解析器只认 `EVIDENCE: xxx` 单行是第二处——而 sand_brief 自己产出的就是块式，体检仪读不懂它服务的那个格式。两次都是靠拿真实回报跑一遍才发现的，不是靠单测：单测的样本是我自己写的，真实回报是别人写的"
