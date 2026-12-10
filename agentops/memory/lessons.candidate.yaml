@@ -156,3 +156,25 @@ lessons:
   expires_at: '2027-05-06'
   scope: ingestion_identity
   status: active
+- id: L-19
+  symptom: "换模型做对照时只数「协议类失败率」会得出 qwen 更可靠（0% vs 33%），而真相是两边的失败性质相反：一方拒绝照抄给定字面量（当场看得见），另一方把施工单里的话原样写进 EVIDENCE（格式完全合规、内容全假，验收侧看不出来）"
+  root_cause: "验收读数只有一栏。拒绝、结构不合规、参数臆断、伪证这四类失败混在一个分母里，而只有伪证是「看起来通过」的——它在无工具的执行端上尤其容易发生，因为「我看到了」和「有人告诉我」在回报里长得一样"
+  fix: "证据行必须带施工单之外的读数才能算证据：scripts/evidence_lint.py 把「每个事实载荷都能在施工单原文里逐字找到、且行内没有任何新观测标记」判为 PLAGIARIZED（退出码 1）；参数缺省一律 blocked 不许猜；四类失败分开计，不合并成一个协议类失败率"
+  evidence_path: "scripts/evidence_lint.py"
+  case: "tests/test_evidence_lint.py::test_evidence_copied_from_brief_is_flagged; ::test_evidence_with_new_reading_passes; ::test_report_without_evidence_line_is_unparseable; ::test_evidence_mentioning_nothing_from_brief_passes"
+  commit: HEAD
+  expires_at: '2027-06-07'
+  scope: evidence_hygiene
+  status: active
+  note: "实测分类正确：qwen 的 B 卡回报判 PLAGIARIZED（rc=1）、grok 无工具时的拒答判 NO_EVIDENCE（rc=2）、grok 在有工具的运行时里给的 ls 读数判 OK（rc=0）。样本量 3 张探针卡只出方向不出比率"
+- id: L-20
+  symptom: "evidence_lint 的第一版对真实伪证样本判了通过（EVIDENCE_LINT_OK），而它是专门用来抓「看起来通过」的工具——判据的实现本身没人判"
+  root_cause: "载荷正则用 \\w 写，unicode 模式下 \\w 吃中文，把「路径+紧邻汉字」粘成一个载荷（/tmp/hermes-ab/包含）；这个词在施工单里当然找不到，于是命中率算成 0/1，判 PLAGIARIZED 的分支永远不进。工具越像体检仪，越没人怀疑它自己的读数"
+  fix: "载荷一律用显式 ASCII 字符类；并且给体检仪自己加一条回归用例，直接断言 payloads('/tmp/a/包含') 里不得出现中文，而不是只靠端到端样本碰运气——端到端样本只能证明「这一份样本没踩到」，断言正则边界才能证明「这一类输入都不会踩到」"
+  evidence_path: "tests/test_evidence_lint.py"
+  case: "tests/test_evidence_lint.py::test_payload_does_not_swallow_adjacent_chinese; ::test_evidence_copied_from_brief_is_flagged; ::test_block_form_plagiarism_is_flagged"
+  commit: HEAD
+  expires_at: '2027-06-07'
+  scope: tooling_selfcheck
+  status: active
+  note: "同一轮里踩了两次：正则粒度是一处，解析器只认 `EVIDENCE: xxx` 单行是第二处——而 sand_brief 自己产出的就是块式，体检仪读不懂它服务的那个格式。两次都是靠拿真实回报跑一遍才发现的，不是靠单测：单测的样本是我自己写的，真实回报是别人写的"
