@@ -1,0 +1,6 @@
+
+[hermes-agent] t_686bdad5  T-GROK-AB-002 同批三张等价卡在 qwen 与 Grok 上对照协议类失败率
+  assignee=engineer  status=ready  created_by=grok-bot
+  工作树=dir 路径=xinda_hermes_agent…（裁掉前缀）
+  急迫度 声明=7 → 看板=1 ⇒ 一致
+  last_event=created  consecutive_failures=0

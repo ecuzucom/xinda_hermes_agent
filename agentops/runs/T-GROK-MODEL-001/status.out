@@ -1,0 +1,7 @@
+
+[hermes-agent] t_af9a2f6e  T-GROK-MODEL-001 用 human 级卡跑通 Grok 后端并取证
+  assignee=engineer  status=done  created_by=hermes-agent
+  工作树=dir 路径=hermes-agent…（裁掉前缀）
+  急迫度 声明=9 → 看板=2 ⇒ 一致
+  末次 run=completed  ⇒ 跑完  has_result=True
+  last_event=completed  consecutive_failures=0

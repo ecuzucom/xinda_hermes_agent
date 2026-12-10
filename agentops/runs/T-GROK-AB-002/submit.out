@@ -1,0 +1,4 @@
+SUBMITTED task=t_686bdad5 assignee=engineer board=hermes-agent
+WORKSPACE dir:…/xinda_hermes_agent
+PRIORITY 卡面=7 → 看板 tiebreaker=1（映射 [(8, 2), (4, 1), (0, 0)]，看板实测只用 0/1/2）
+TRACK: python3 -m hermes_dispatch status --board hermes-agent --card t_686bdad5

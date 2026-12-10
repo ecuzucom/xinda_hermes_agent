@@ -1,0 +1,6 @@
+
+[hermes-agent] t_50c3f8fe  T-GROK-BOARD-003 新增 hermes_board 的 Grok Build 适配器
+  assignee=engineer  status=todo  created_by=grok-bot
+  工作树=dir 路径=xinda_hermes_agent…（裁掉前缀）
+  急迫度 声明=5 → 看板=1 ⇒ 一致
+  last_event=dependency_wait  consecutive_failures=0
